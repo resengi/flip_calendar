@@ -36,13 +36,6 @@ bool isSameMonth(DateTime a, DateTime b) {
   return a.year == b.year && a.month == b.month;
 }
 
-/// The number of calendar months from [dateA]'s month to [dateB]'s month:
-/// positive when [dateB]'s month is later, negative when it is earlier, and 0
-/// when both fall in the same month. Days are ignored.
-int monthsDelta(DateTime dateA, DateTime dateB) {
-  return calendarMonthIndex(dateB) - calendarMonthIndex(dateA);
-}
-
 /// Checks if a date is selectable given optional min/max bounds (inclusive).
 ///
 /// Only calendar days are compared; a null bound leaves that side open.
@@ -86,10 +79,7 @@ bool isSupportedCalendarMonthIndex(int index) {
 }
 
 /// Normalizes [month] into 1 to 12, carrying whole years into [year].
-({BigInt year, int month}) normalizeYearMonth(
-  BigInt year,
-  BigInt month,
-) {
+({BigInt year, int month}) normalizeYearMonth(BigInt year, BigInt month) {
   final index = month - BigInt.one;
   final monthIndex = index % BigInt.from(12);
   return (
@@ -141,11 +131,7 @@ DateTime calendarMonthFromIndex(int index) {
     BigInt.zero,
     BigInt.from(index) + BigInt.one,
   );
-  return localDateFromCivilFields(
-    year: year,
-    month: month,
-    day: BigInt.one,
-  );
+  return localDateFromCivilFields(year: year, month: month, day: BigInt.one);
 }
 
 /// The Gregorian day count of [month], from 1 to 12, in [year].

@@ -113,43 +113,6 @@ void main() {
       });
     });
 
-    group('monthsDelta', () {
-      test('returns 0 for same month', () {
-        expect(
-          monthsDelta(DateTime(2024, 6, 1), DateTime(2024, 6, 30)),
-          equals(0),
-        );
-      });
-
-      test('is positive when the second month is later', () {
-        expect(
-          monthsDelta(DateTime(2024, 1, 1), DateTime(2024, 6, 1)),
-          equals(5),
-        );
-      });
-
-      test('is negative when the second month is earlier', () {
-        expect(
-          monthsDelta(DateTime(2024, 6, 1), DateTime(2024, 1, 1)),
-          equals(-5),
-        );
-      });
-
-      test('counts across a year boundary', () {
-        expect(
-          monthsDelta(DateTime(2024, 10, 1), DateTime(2025, 3, 1)),
-          equals(5),
-        );
-      });
-
-      test('counts back across a year boundary', () {
-        expect(
-          monthsDelta(DateTime(2025, 1, 1), DateTime(2024, 12, 1)),
-          equals(-1),
-        );
-      });
-    });
-
     group('isDateSelectable', () {
       test('returns true when no bounds', () {
         expect(isDateSelectable(DateTime(2024, 6, 15)), isTrue);

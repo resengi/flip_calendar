@@ -1,7 +1,8 @@
 import 'package:flip_calendar/flip_calendar.dart';
-import 'package:flutter/material.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:page_turn_animation/page_turn_animation.dart';
+
+import 'test_support.dart';
 
 void main() {
   final month = DateTime(2024, 6);
@@ -11,18 +12,18 @@ void main() {
     required double height,
     required CalendarStyle style,
     required Widget Function(BuildContext, CalendarDayData) dayBuilder,
+    int preloadMonths = 1,
   }) {
-    return MaterialApp(
-      home: Scaffold(
-        body: Center(
-          child: SizedBox(
-            width: 300,
-            height: height,
-            child: FlipCalendar(
-              controller: controller,
-              style: style,
-              dayBuilder: dayBuilder,
-            ),
+    return testHost(
+      Center(
+        child: SizedBox(
+          width: 300,
+          height: height,
+          child: FlipCalendar(
+            controller: controller,
+            style: style,
+            preloadMonths: preloadMonths,
+            dayBuilder: dayBuilder,
           ),
         ),
       ),
@@ -66,6 +67,8 @@ void main() {
           controller: controller,
           height: height,
           style: style,
+          // June's page alone, without its neighbours.
+          preloadMonths: 0,
           dayBuilder: (context, data) {
             built.add(data.date);
             return const SizedBox.shrink();
@@ -121,7 +124,6 @@ void main() {
       expect(tester.takeException(), isNull);
       expect(controller.currentMonth, DateTime(2024, 7));
       expect(controller.isNavigating, isFalse);
-      expect(find.byType(PageTurnAnimation), findsNothing);
       expect(built.any((date) => date.year == 2024 && date.month == 7), isTrue);
       await tester.pumpWidget(page(400));
       expect(tester.takeException(), isNull);
@@ -134,7 +136,7 @@ void main() {
     (month: DateTime(275760, 8), delta: -15.0),
   ]) {
     testWidgets('a swipe past ${scenario.month.year}-${scenario.month.month} '
-        'stays restricted', (tester) async {
+        'is not taken: there is no month to turn to', (tester) async {
       final controller = CalendarController(initialMonth: scenario.month);
       addTearDown(() async {
         await tester.pumpWidget(const SizedBox.shrink());
@@ -142,17 +144,15 @@ void main() {
       });
       var restricted = 0;
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
-            body: Center(
-              child: SizedBox(
-                width: 300,
-                height: 400,
-                child: FlipCalendar(
-                  controller: controller,
-                  onNavigationRestricted: () => restricted++,
-                  dayBuilder: (context, data) => const SizedBox.shrink(),
-                ),
+        testHost(
+          Center(
+            child: SizedBox(
+              width: 300,
+              height: 400,
+              child: FlipCalendar(
+                controller: controller,
+                onNavigationRestricted: () => restricted++,
+                dayBuilder: (context, data) => const SizedBox.shrink(),
               ),
             ),
           ),
@@ -170,7 +170,7 @@ void main() {
       expect(tester.takeException(), isNull);
       expect(controller.currentMonth, scenario.month);
       expect(controller.isNavigating, isFalse);
-      expect(restricted, 1);
+      expect(restricted, 0);
     });
   }
 }

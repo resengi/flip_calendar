@@ -22,7 +22,11 @@ void main() {
 
   group('complete calendar months', () {
     for (final month in [DateTime(-271821, 5), DateTime(275760, 8)]) {
-      for (var weekday = DateTime.monday; weekday <= DateTime.sunday; weekday++) {
+      for (
+        var weekday = DateTime.monday;
+        weekday <= DateTime.sunday;
+        weekday++
+      ) {
         test('${month.year}-${month.month} supports weekday $weekday', () {
           final controller = controllerFor(month);
           expect(controller.canGoTo(month), isTrue);
@@ -138,9 +142,9 @@ void main() {
 
     test('the final result must be representable', () {
       expect(
-        () => DateConstraint.relative(days: -10).resolve(
-          DateTime(-271821, 4, 25),
-        ),
+        () => DateConstraint.relative(
+          days: -10,
+        ).resolve(DateTime(-271821, 4, 25)),
         throwsA(isA<ArgumentError>()),
       );
       expect(
@@ -159,9 +163,10 @@ void main() {
         DateTime(2000, 2, 29),
       );
       expect(
-        DateConstraint.relative(months: 1, days: 1).resolve(
-          DateTime(2026, 1, 31),
-        ),
+        DateConstraint.relative(
+          months: 1,
+          days: 1,
+        ).resolve(DateTime(2026, 1, 31)),
         DateTime(2026, 3, 1),
       );
     });

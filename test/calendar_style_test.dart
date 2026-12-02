@@ -1,5 +1,5 @@
 import 'package:flip_calendar/flip_calendar.dart';
-import 'package:flutter/material.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -27,13 +27,8 @@ void main() {
         disabledDateBackground: const Color(0xFF000009),
         animationDuration: const Duration(milliseconds: 1),
         animationCurve: Curves.linear,
-        dragCurve: Curves.decelerate,
         pageTurnStyle: const PageTurnStyle(segments: 1),
-        flickDistanceThreshold: 0.5,
-        flickMaxDuration: const Duration(milliseconds: 1),
-        dragBoxFraction: 0.5,
-        dragProgressThreshold: 0.5,
-        nearEdgeMaxSpeedUp: 3,
+        pageTurnDrag: const PageTurnDrag(freeEdgeGrip: 0.3),
         restrictedNextTurn: 0.5,
         restrictedPreviousTurn: 0.25,
       );
@@ -68,13 +63,9 @@ void main() {
         equals(const Duration(milliseconds: 650)),
       );
       expect(style.animationCurve, equals(Curves.decelerate));
-      expect(style.dragCurve, equals(Curves.linear));
       expect(style.pageTurnStyle, equals(const PageTurnStyle()));
-      expect(style.flickDistanceThreshold, equals(0.05));
-      expect(style.flickMaxDuration, equals(const Duration(milliseconds: 500)));
-      expect(style.dragBoxFraction, equals(0.7));
-      expect(style.dragProgressThreshold, equals(0.3));
-      expect(style.nearEdgeMaxSpeedUp, equals(2));
+      expect(style.pageTurnDrag, equals(const PageTurnDrag(maxLeanAngle: 30)));
+      expect(style.pageTurnDrag, same(CalendarStyle.defaultPageTurnDrag));
       expect(style.restrictedNextTurn, equals(0.15));
       expect(style.restrictedPreviousTurn, equals(0.03));
     });
@@ -133,13 +124,8 @@ void main() {
           disabledDateBackground: other.disabledDateBackground,
           animationDuration: other.animationDuration,
           animationCurve: other.animationCurve,
-          dragCurve: other.dragCurve,
           pageTurnStyle: other.pageTurnStyle,
-          flickDistanceThreshold: other.flickDistanceThreshold,
-          flickMaxDuration: other.flickMaxDuration,
-          dragBoxFraction: other.dragBoxFraction,
-          dragProgressThreshold: other.dragProgressThreshold,
-          nearEdgeMaxSpeedUp: other.nearEdgeMaxSpeedUp,
+          pageTurnDrag: other.pageTurnDrag,
           restrictedNextTurn: other.restrictedNextTurn,
           restrictedPreviousTurn: other.restrictedPreviousTurn,
         ),
@@ -204,23 +190,8 @@ void main() {
           animationDuration: other.animationDuration,
         ),
         'animationCurve': CalendarStyle(animationCurve: other.animationCurve),
-        'dragCurve': CalendarStyle(dragCurve: other.dragCurve),
         'pageTurnStyle': CalendarStyle(pageTurnStyle: other.pageTurnStyle),
-        'flickDistanceThreshold': CalendarStyle(
-          flickDistanceThreshold: other.flickDistanceThreshold,
-        ),
-        'flickMaxDuration': CalendarStyle(
-          flickMaxDuration: other.flickMaxDuration,
-        ),
-        'dragBoxFraction': CalendarStyle(
-          dragBoxFraction: other.dragBoxFraction,
-        ),
-        'dragProgressThreshold': CalendarStyle(
-          dragProgressThreshold: other.dragProgressThreshold,
-        ),
-        'nearEdgeMaxSpeedUp': CalendarStyle(
-          nearEdgeMaxSpeedUp: other.nearEdgeMaxSpeedUp,
-        ),
+        'pageTurnDrag': CalendarStyle(pageTurnDrag: other.pageTurnDrag),
         'restrictedNextTurn': CalendarStyle(
           restrictedNextTurn: other.restrictedNextTurn,
         ),
@@ -229,7 +200,7 @@ void main() {
         ),
       };
 
-      expect(differInOneField, hasLength(27));
+      expect(differInOneField, hasLength(22));
       for (final MapEntry(key: field, value: style)
           in differInOneField.entries) {
         expect(style, isNot(equals(const CalendarStyle())), reason: field);

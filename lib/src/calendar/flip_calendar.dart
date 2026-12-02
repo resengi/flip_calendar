@@ -1,18 +1,18 @@
-import 'dart:math' as math;
-import 'dart:ui' as ui;
+import 'dart:async';
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/scheduler.dart';
+import 'package:flutter/widgets.dart';
 import 'package:page_turn_animation/page_turn_animation.dart';
 
-import '../animation/calendar_gesture_handler.dart';
 import '../style/calendar_style.dart';
 import '../utils/date_utils.dart';
 import 'calendar_controller.dart';
+import 'calendar_cover.dart';
 import 'calendar_day_data.dart';
 import 'calendar_grid.dart';
+import 'calendar_turn_details.dart';
 
 /// A month calendar that turns its pages like a wall calendar.
 ///
@@ -20,6 +20,10 @@ import 'calendar_grid.dart';
 /// animation settings. The calendar draws what the controller holds, plays
 /// its navigations, and reports swipes to it. Day cells are built by
 /// [dayBuilder].
+///
+/// Each month is a sheet of paper in a [PageTurnView]: its front is the
+/// month's grid, and its back is plain paper or what [backBuilder] builds. A
+/// controller with a cover puts one more sheet before the months ([cover]).
 ///
 /// The calendar fills the space it is given, which must be bounded in both
 /// directions: inside a scrollable, give it a size along the scroll axis.
@@ -36,7 +40,9 @@ import 'calendar_grid.dart';
 ///       child: Text(
 ///         data.date.day.toString(),
 ///         style: TextStyle(
-///           color: data.isEnabled ? Colors.black : Colors.grey,
+///           color: data.isEnabled
+///               ? const Color(0xFF000000)
+///               : const Color(0xFF9E9E9E),
 ///         ),
 ///       ),
 ///     );
@@ -50,11 +56,16 @@ class FlipCalendar extends StatefulWidget {
     this.selectedDate,
     this.onDayTap,
     this.onNavigationRestricted,
-    this.pageBack,
+    this.onTurnStart,
+    this.onTurnEnd,
+    this.backBuilder,
+    this.cover,
     this.style = const CalendarStyle(),
     this.firstDayOfWeek = DateTime.sunday,
     this.boundEdge = PageTurnEdge.top,
+    this.layout = const PageTurnLayout.single(),
     this.gesturesEnabled = true,
+    this.preloadMonths = 1,
     super.key,
   });
 
@@ -68,25 +79,22 @@ class FlipCalendar extends StatefulWidget {
   /// Builder for each day cell. Receives [CalendarDayData] with all
   /// information needed to render the cell.
   ///
-  /// A month's day cells retain their state while that page remains part of a
-  /// turn, subject to Flutter's ordinary widget type and key rules. A
-  /// discarded page is disposed; returning to that month builds a fresh page.
-  /// During an animated turn both month pages are mounted, including the page
-  /// kept offstage. Dates shared by their grids can therefore be built twice.
+  /// A month's page is built while it is shown or turning, and while it is
+  /// within [preloadMonths] of the month shown, out of sight. Its day cells
+  /// keep their state while it stays built, subject to Flutter's ordinary
+  /// widget type and key rules. As neighbouring months are built together,
+  /// dates their grids share are built more than once.
   ///
-  /// To avoid attaching the same `GlobalKey` on both pages, attach it only to
+  /// To avoid attaching the same `GlobalKey` on two pages, attach it only to
   /// the cell whose `data.isCurrentMonth` is true. This also applies to a key
   /// on the selected cell used to anchor a popup: `data.isSelected` alone
   /// does not identify one page. Keys must still be unique throughout the
   /// widget tree, including across separate calendars.
   ///
-  /// The turning page is a still image. A forward turn captures the outgoing
-  /// page as it is on screen when the turn starts. A backward turn captures
-  /// the incoming page one frame after it is first built. The image does not
-  /// reflect later updates. The underneath page can update during a forward
-  /// turn; the incoming page in a backward turn becomes visible as a live
-  /// page when the turn ends. To include asynchronous data in the turning
-  /// image, load the months returned by `monthsOnWayTo` before navigating.
+  /// A turning page is drawn from a picture taken when the turn is first
+  /// drawn, so later updates to it show once the turn ends. To include
+  /// asynchronous data in the turning page, load the months returned by
+  /// `monthsOnWayTo` before navigating.
   final Widget Function(BuildContext context, CalendarDayData data) dayBuilder;
 
   /// The currently selected date (matching cell gets `isSelected: true`).
@@ -95,26 +103,59 @@ class FlipCalendar extends StatefulWidget {
   /// Called when an enabled day cell is tapped.
   final void Function(DateTime date)? onDayTap;
 
-  /// Called once when a swipe starts toward a month outside the date bounds,
-  /// with no allowed month beyond it in that direction, so it cannot land: a
-  /// hook for feedback such as a haptic. A swipe with an allowed month in its
-  /// direction does not call it, and neither does a navigation request.
+  /// Called once when a swipe starts toward a position it cannot land on: a
+  /// month outside the date bounds, or the cover while no month is allowed.
+  /// A hook for feedback such as a haptic. Such a swipe turns the page no
+  /// further than [CalendarStyle.restrictedNextTurn] or
+  /// [CalendarStyle.restrictedPreviousTurn], and falls back. A swipe whose
+  /// restricted turn is 0 is not taken, and does not call this; neither does
+  /// a navigation request.
   final VoidCallback? onNavigationRestricted;
 
-  /// The image on the back of a month's page, seen while that page turns, or
-  /// null for the plain [PageTurnStyle.backgroundColor] of the style's
-  /// [CalendarStyle.pageTurnStyle]. Called with the first day of the month
-  /// whose page turns, as each animated turn is prepared: the month turned
-  /// away from on a turn to a later month, the month turned back to on a turn
-  /// to an earlier one.
+  /// Called when a page starts to turn: as the calendar takes a swipe, for
+  /// each turn of an animated navigation, and for a screen reader's turn
+  /// ([CalendarTurnStartDetails.cause]). Each turn that starts ends once
+  /// while the calendar lives ([onTurnEnd]).
   ///
-  /// The image is stretched over the page. A turn draws it if it has loaded
-  /// by the time the turn starts, and the plain back otherwise: Flutter's
-  /// image cache can keep it for later turns, and `precacheImage` loads it
-  /// ahead of the first. If this throws, or the image fails to load, the
-  /// error is reported to [FlutterError.onError] and the turn draws the plain
-  /// back.
-  final ImageProvider? Function(DateTime month)? pageBack;
+  /// A navigation that changes the month without a page turn, as with
+  /// animations off, calls neither; listen to the controller for every change
+  /// of month.
+  final ValueChanged<CalendarTurnStartDetails>? onTurnStart;
+
+  /// Called when a page turn ends: landed, fallen back, or cut short
+  /// ([CalendarTurnEndDetails.completed]), as when the bound edge or the
+  /// layout changes mid-turn, or the calendar takes another controller or
+  /// moves with a `GlobalKey`. A turn cut short is told of once the frame is
+  /// done. A calendar removed while a page turns tells of no end.
+  ///
+  /// It comes before the start of a navigation's next turn. A navigation, and
+  /// a swipe that lands, are reported to the controller once the frame that
+  /// shows their month is done, so [CalendarController.isNavigating] is still
+  /// on when their last turn ends and a request made here is ignored; wait
+  /// for [CalendarController.whenAtRest] first. A swipe that falls back is
+  /// reported before this is called.
+  final ValueChanged<CalendarTurnEndDetails>? onTurnEnd;
+
+  /// Builds the back of a month's sheet, given the first day of the month,
+  /// or gives null for plain paper in the [PageTurnStyle.backgroundColor] of
+  /// the style's [CalendarStyle.pageTurnStyle]. Without it, every back is
+  /// plain paper.
+  ///
+  /// A month's back is seen while its sheet turns. In the book layout
+  /// ([PageTurnLayout.book]) a turned sheet lies back up, facing the next
+  /// month's grid, as the picture above a wall calendar's grid does.
+  ///
+  /// Backs are built with the fronts, for the months shown, turning or
+  /// preloaded, so a builder that throws replaces the calendar with Flutter's
+  /// error widget, even at rest. An image back is an `Image` with
+  /// `fit: BoxFit.fill`; `precacheImage` loads it ahead of the first turn.
+  final Widget? Function(BuildContext context, DateTime month)? backBuilder;
+
+  /// The two sides of the cover of a controller with one
+  /// ([CalendarController.hasCover]), shown while the controller is on it.
+  /// Without it, the cover is plain paper. Given to a calendar whose
+  /// controller has no cover, it throws an [ArgumentError] at build.
+  final CalendarCover? cover;
 
   /// Style configuration for the calendar.
   final CalendarStyle style;
@@ -123,118 +164,200 @@ class FlipCalendar extends StatefulWidget {
   /// (7). Checked at build; any other value throws a [RangeError].
   final int firstDayOfWeek;
 
-  /// Edge where calendar pages are bound (determines gesture direction).
+  /// Edge where calendar pages are bound: the edge they turn over, which
+  /// sets the swipe's direction. In the book layout it is the spine, through
+  /// the middle of the calendar. A turn in progress when it changes is cut
+  /// short ([onTurnEnd]): a swipe falls back, and a navigation ends on the
+  /// controller's month.
   final PageTurnEdge boundEdge;
 
-  /// Whether swipe gestures are enabled for navigation.
+  /// How the months are laid out: one at a time, the default, or as an open
+  /// book ([PageTurnLayout.book]), where each month's grid faces the back of
+  /// the month before ([backBuilder]) across [boundEdge], and each is given
+  /// half of the calendar. A turn in progress when it changes is cut short,
+  /// as for [boundEdge].
+  ///
+  /// A calendar's cover is its own sheet ([cover]): a book layout with
+  /// `cover` set throws an [ArgumentError] at build.
+  final PageTurnLayout layout;
+
+  /// Whether the reader can turn the pages: by a swipe, and by a screen
+  /// reader's scroll actions. Turning it off makes a page a finger holds fall
+  /// back.
   ///
   /// Swipes navigate whether or not the controller's animations are enabled:
-  /// with animations off, a completed swipe changes the month without a page
-  /// turn. To have no swipes when animations are off, set this from the same
-  /// setting.
+  /// with animations off, the page follows the finger and a completed swipe
+  /// lands at once when let go. To have no swipes when animations are off,
+  /// set this from the same setting.
   final bool gesturesEnabled;
+
+  /// How many months on each side of the one shown are kept built, out of
+  /// sight, so that a turn to them starts with their content ready; in the
+  /// book layout, how many facing pairs. Out of sight, their animations are
+  /// paused and they take no touches or focus. With 0, a month is built only
+  /// when shown or turned to. Must not be negative.
+  final int preloadMonths;
 
   @override
   State<FlipCalendar> createState() => _FlipCalendarState();
 }
 
-/// What the calendar shows: [idle], its page; [capturing], its page and the
-/// page that turns, for capture; [animating], a page turn.
-enum _Phase { idle, capturing, animating }
+/// How the view's sheets map to months: one per month from the month index
+/// `first` to the last supported month, after a cover at sheet 0 if `cover`.
+typedef _Sheets = ({bool cover, int first});
+
+extension on _Sheets {
+  int get _firstMonthSheet => cover ? 1 : 0;
+
+  int get count => lastCalendarMonthIndex - first + 1 + _firstMonthSheet;
+
+  bool isCover(int sheet) => cover && sheet == 0;
+
+  /// Whether [position], a month or the cover when null, has a sheet.
+  bool has(DateTime? position) =>
+      position == null ? cover : calendarMonthIndex(position) >= first;
+
+  /// The sheet of [position], a month or the cover when null ([has]).
+  int sheetOf(DateTime? position) {
+    assert(has(position), 'These sheets have no sheet for $position.');
+    return position == null
+        ? 0
+        : calendarMonthIndex(position) - first + _firstMonthSheet;
+  }
+
+  /// The month of [sheet], or null for the cover and for a position past the
+  /// supported months, such as the book layout's last.
+  DateTime? monthOf(int sheet) {
+    if (isCover(sheet)) return null;
+    final index = first + sheet - _firstMonthSheet;
+    return index <= lastCalendarMonthIndex
+        ? calendarMonthFromIndex(index)
+        : null;
+  }
+}
+
+/// A navigation the calendar is playing: the positions still to turn to
+/// (months, or the cover when null), the duration of each turn, and the
+/// probe's paint count when it was accepted.
+class _Navigation {
+  _Navigation({
+    required this.remaining,
+    required this.duration,
+    required this.paintsBefore,
+  });
+
+  final List<DateTime?> remaining;
+  final Duration duration;
+  final int paintsBefore;
+}
+
+/// A swipe: a reader's turn, by a drag or a screen reader, from its start
+/// until it is reported.
+class _Swipe {
+  _Swipe({
+    required this.sheet,
+    required this.position,
+    required this.forward,
+    required this.restricted,
+    required this.duration,
+    this.blocked = false,
+  });
+
+  /// The sheet the swipe turns to, and its month, or null for the cover.
+  final int sheet;
+  final DateTime? position;
+
+  /// Whether the swipe goes to a later month.
+  final bool forward;
+
+  /// Whether the swipe's position was not allowed when it started: it turns
+  /// no further than the style's restricted turn, so it falls back.
+  final bool restricted;
+
+  final Duration duration;
+
+  /// Whether the swipe started while the controller was busy, so it was not
+  /// registered: it is held flat, falls back, and is not reported.
+  final bool blocked;
+}
+
+/// Which of the calendar's operations the view's turn in progress belongs to.
+enum _TurnOf { navigation, swipe }
 
 class _FlipCalendarState extends State<FlipCalendar>
-    with SingleTickerProviderStateMixin
     implements ControlledCalendar {
-  /// Drives page turns: 0 shows the page turned from, 1 the page turned to.
-  /// A drag sets it to the drag's progress; a turn that runs by itself
-  /// follows the style's curve from wherever the page is.
-  late final AnimationController _flipController;
+  /// Turns the view's sheets. Replaced, with the view, where the view cannot
+  /// jump to a position ([_resetView]).
+  late PageTurnController _pages;
 
-  /// Capture boundaries for the month pages in the current turn.
-  final Map<int, GlobalKey> _pageKeys = {};
+  /// Sheet controllers replaced with their views, disposed after the build
+  /// that drops those views.
+  final _retired = <PageTurnController>[];
 
-  /// The captured page; set exactly while animating.
-  ui.Image? _image;
+  /// The key of the view. Only the turns of the view with this key are
+  /// followed.
+  int _viewGeneration = 0;
 
-  /// Where the back of the turning page loads from ([FlipCalendar.pageBack]),
-  /// and the listener waiting for it, from the turn's preparation until the
-  /// next one or idle.
-  ImageStream? _backStream;
-  ImageStreamListener? _backListener;
+  /// How the view's sheets map to months: set when the view is made.
+  late _Sheets _sheets;
 
-  /// The back of the turning page, if it loaded while the turn was being
-  /// prepared.
-  ImageInfo? _back;
+  /// The sheet the view shows at rest, or the one its turn started from.
+  late int _shownSheet;
 
-  /// What the calendar shows now.
-  _Phase _phase = _Phase.idle;
+  /// The controller's position as this calendar last followed it.
+  DateTime? _controllerAt;
 
-  /// Whether the page turn in progress, or the swipe, goes to a later month.
-  bool _isForward = true;
+  /// The navigation being played, from acceptance until it ends.
+  _Navigation? _navigation;
 
-  /// True from a swipe's start until the swipe ends.
-  bool _isGestureControlled = false;
+  /// The swipe in progress, from its start until it is reported.
+  _Swipe? _swipe;
 
-  /// True from a swipe's start until release, cancellation or failure.
-  bool _dragActive = false;
+  /// What the view's turn in progress belongs to; null with no turn.
+  _TurnOf? _turnOf;
 
-  /// The release decision: null until release; true lands, false snaps back.
-  bool? _pendingGestureResult;
+  /// Whether the view has a turn that has started and not yet ended.
+  bool _viewTurning = false;
 
-  /// The swipe has nowhere to land.
-  bool _isRestricted = false;
+  /// Whether [FlipCalendar.onTurnStart] has been told of a turn whose end
+  /// [FlipCalendar.onTurnEnd] has not.
+  bool _turnTold = false;
 
-  /// The finger start the turn is drawn with: the swipe's while a swipe that
-  /// holds the page has it off flat, 0 (the free edge) for every other turn.
-  double _fingerStart = PageTurnInputs.standardFingerStart;
-
-  /// The page shown at rest, and the page turned from during a flip.
-  late DateTime _shownMonth;
-
-  /// The controller month incorporated into this calendar's navigation state.
-  late DateTime _controllerMonth;
-
-  /// The month the page turn in progress, or the swipe, turns to: for a
-  /// swipe, the landing month, or the adjacent month when the swipe is
-  /// restricted. An unsupported adjacent grid uses the shown month instead.
-  /// Set until the calendar goes idle, also during a swipe with
-  /// animations off, when the phase stays idle.
-  DateTime? _targetMonth;
-
-  /// The page represented by the turning image.
-  DateTime get _capturedMonth => _isForward ? _shownMonth : _targetMonth!;
-
-  /// The pages of a sequential navigation still to turn to after
-  /// [_targetMonth].
-  List<DateTime> _remainingPages = const [];
-
-  /// The status that ends the running flip; null when no flip runs.
-  AnimationStatus? _flipEndStatus;
-
-  /// Incremented whenever the calendar goes idle. A post-frame callback for a
-  /// capture or a report acts only if it is unchanged.
-  int _flipGeneration = 0;
+  /// Incremented whenever the calendar drops what it was doing. A post-frame
+  /// callback for a navigation or a report acts only if it is unchanged.
+  int _generation = 0;
 
   /// Incremented by the probe on every paint made while the calendar's
   /// animations run.
   int _paintCount = 0;
 
-  /// [_paintCount] when the current capture pages were set up.
-  int _paintsBeforeCapture = 0;
-
-  /// A [checkOnScreen] request not yet answered.
   bool _onScreenCheckPending = false;
 
   ValueListenable<TickerModeData>? _tickerMode;
 
+  CalendarController get _controller => widget.controller;
+
+  bool get _tickerEnabled => _tickerMode!.value.enabled;
+
+  _Sheets get _liveSheets {
+    final controller = _controller;
+    return controller.hasCover
+        ? (cover: true, first: controller.calendarFirstMonthIndex)
+        : (cover: false, first: firstCalendarMonthIndex);
+  }
+
+  DateTime? get _controllerPosition =>
+      _controller.isOnCover ? null : _controller.currentMonth;
+
+  bool get _atRest => _navigation == null && _swipe == null && !_viewTurning;
+
   @override
   void initState() {
     super.initState();
-    // Navigation start or swipe start sets the duration.
-    _flipController = AnimationController(vsync: this)
-      ..addStatusListener(_onFlipStatus);
-    _shownMonth = widget.controller.currentMonth;
     _updateTickerModeNotifier();
+    _sheets = _liveSheets;
+    _shownSheet = _sheets.sheetOf(_controllerPosition);
+    _pages = PageTurnController(initialPage: _shownSheet);
     _join();
   }
 
@@ -242,7 +365,6 @@ class _FlipCalendarState extends State<FlipCalendar>
   void activate() {
     super.activate();
     _updateTickerModeNotifier();
-    _shownMonth = widget.controller.currentMonth;
     _join();
   }
 
@@ -257,21 +379,17 @@ class _FlipCalendarState extends State<FlipCalendar>
     super.didUpdateWidget(oldWidget);
     if (widget.controller != oldWidget.controller) {
       _leave(oldWidget.controller);
-      _shownMonth = widget.controller.currentMonth;
       _join();
-    } else if (!widget.gesturesEnabled ||
-        widget.boundEdge != oldWidget.boundEdge ||
-        _inputError() != null) {
-      // Disabling gestures, changing the bound edge, or invalidating inputs
-      // ends an active swipe without moving.
-      _onDragComplete(false);
     }
   }
 
   @override
   void dispose() {
     _tickerMode?.removeListener(_onTickerModeChanged);
-    _flipController.dispose();
+    _pages.dispose();
+    for (final retired in _retired) {
+      retired.dispose();
+    }
     super.dispose();
   }
 
@@ -279,352 +397,383 @@ class _FlipCalendarState extends State<FlipCalendar>
   // Joining, leaving and the controller listener
   // ---------------------------------------------------------------------------
 
+  /// Joins the widget's controller, showing its position at once.
   void _join() {
-    _controllerMonth = widget.controller.currentMonth;
-    widget.controller.addListener(_onControllerChanged);
-    widget.controller.calendarJoined(this);
+    final controller = _controller;
+    final at = _controllerPosition;
+    _showInNewView(at);
+    _controllerAt = at;
+    controller.addListener(_onControllerChanged);
+    controller.calendarJoined(this);
   }
 
-  /// Leaves [controller]. The shown month is set again before the calendar
-  /// next joins a controller.
   void _leave(CalendarController controller) {
     controller.removeListener(_onControllerChanged);
     controller.calendarLeft(this);
     _onScreenCheckPending = false;
-    _goIdle();
+    _drop();
   }
 
-  /// Starts playing a navigation when the controller's month has changed and
-  /// is not the month shown; every notification redraws.
+  /// Drops the navigation or swipe in progress, without reporting, and
+  /// cancels the post-frame callbacks scheduled for them.
+  void _drop() {
+    _generation++;
+    _navigation = null;
+    _swipe = null;
+    _turnOf = null;
+  }
+
+  /// Starts playing a navigation when the controller's position has changed.
+  /// Every notification redraws, and the build re-maps the sheets at rest.
   void _onControllerChanged() {
-    final month = widget.controller.currentMonth;
-    final monthChanged = !isSameMonth(month, _controllerMonth);
-    _controllerMonth = month;
-    if (monthChanged && !isSameMonth(month, _shownMonth)) _startNavigation();
+    final at = _controllerPosition;
+    final moved = !_samePosition(at, _controllerAt);
+    _controllerAt = at;
+    if (moved && _swipe == null && _navigation == null) _startNavigation();
     setState(() {});
+  }
+
+  static bool _samePosition(DateTime? a, DateTime? b) =>
+      a == null || b == null ? a == b : isSameMonth(a, b);
+
+  // ---------------------------------------------------------------------------
+  // Showing a position at once
+  // ---------------------------------------------------------------------------
+
+  /// Shows [position], a month or the cover when null, at once, with no turn.
+  ///
+  /// The view jumps to it, keeping the months it has built, in a microtask:
+  /// once the code that changed the controller has returned, which can be a
+  /// build, and before the next frame. A view that cannot jump, as its sheets
+  /// no longer map to the controller's months, a turn must be cut short, or
+  /// it is not built, is replaced.
+  void _showAtOnce(DateTime? position) {
+    if (_viewTurning || _sheets != _liveSheets || !_pages.isAttached) {
+      _resetView(position);
+      return;
+    }
+    final sheet = _sheets.sheetOf(position);
+    if (sheet == _shownSheet) return;
+    _shownSheet = sheet;
+    final pages = _pages;
+    scheduleMicrotask(() {
+      if (mounted &&
+          identical(pages, _pages) &&
+          pages.isAttached &&
+          !_viewTurning &&
+          pages.page != _shownSheet) {
+        pages.jumpToPage(_shownSheet);
+      }
+    });
+  }
+
+  /// Shows [position] at once in a new view unless the view shows it at
+  /// rest, for the calendar's steps that run in a build, where the view
+  /// cannot be told to jump: joining a controller, and a build that throws.
+  void _showInNewView(DateTime? position) {
+    if (_viewTurning ||
+        _sheets != _liveSheets ||
+        _sheets.sheetOf(position) != _shownSheet) {
+      _resetView(position);
+    }
+  }
+
+  /// Shows [position] at once in a new view, under a new sheet controller,
+  /// with the sheets mapped for the controller now. The old view goes with
+  /// its pages, and with any turn in progress, which the calendar tells of
+  /// as cut short, on [position], once the frame is done.
+  void _resetView(DateTime? position) {
+    _retired.add(_pages);
+    _sheets = _liveSheets;
+    _shownSheet = _sheets.sheetOf(position);
+    _pages = PageTurnController(initialPage: _shownSheet);
+    _viewGeneration++;
+    _viewTurning = false;
+    _turnOf = null;
+    _endToldTurn();
   }
 
   // ---------------------------------------------------------------------------
   // Playing a navigation
   // ---------------------------------------------------------------------------
 
+  /// Plays the navigation the controller has accepted. The caller, the
+  /// controller listener, redraws.
   void _startNavigation() {
-    final pages = widget.controller.calendarPages;
-    if (pages.length < 2) {
-      _endAndReport(reportNow: false);
+    _drop();
+    final pages = _controller.calendarPages;
+    if (pages.length < 2 || !pages.every(_sheets.has) || !_hasSize) {
+      _endAtOnce();
       return;
     }
-    _isForward = monthsDelta(pages.first, pages.last) > 0;
-    _flipController.duration =
-        widget.style.animationDuration ~/ (pages.length - 1);
-    _remainingPages = pages.sublist(2);
-    _prepareFlip(pages[1]);
-  }
-
-  /// Sets up the capture for a page turn to [target]. The calendar redraws
-  /// afterwards: the callers call `setState`, except [_startNavigation],
-  /// whose caller, the controller listener, does.
-  void _prepareFlip(DateTime target) {
-    _flipController.value = 0;
-    _targetMonth = target;
-    _phase = _Phase.capturing;
-    _loadBack(_capturedMonth);
-    _paintsBeforeCapture = _paintCount;
+    final navigation = _navigation = _Navigation(
+      remaining: pages.sublist(1),
+      duration: widget.style.animationDuration ~/ (pages.length - 1),
+      paintsBefore: _paintCount,
+    );
     _requestProbePaint();
-
-    final generation = _flipGeneration;
-    final prepareIncoming = !_isForward && !isSameMonth(target, _shownMonth);
-    final scheduler = SchedulerBinding.instance;
-
-    scheduler.addPostFrameCallback((_) {
-      if (_flipGeneration != generation || _phase != _Phase.capturing) {
-        return;
+    // The first turn starts once the view has been built with the
+    // navigation's duration, and the probe has shown whether the calendar is
+    // on screen.
+    final generation = _generation;
+    SchedulerBinding.instance.addPostFrameCallback((_) {
+      if (_generation != generation) return;
+      if (_paintCount > navigation.paintsBefore) {
+        _turnOn();
+      } else {
+        // Not on screen: the position changes without a page turn.
+        _navigation = null;
+        _report();
+        _showAtOnce(_controllerPosition);
+        setState(() {});
       }
-
-      if (!prepareIncoming) {
-        _onCaptureFrameDrawn();
-        return;
-      }
-
-      if (!_isOnScreenSince(_paintsBeforeCapture)) {
-        _endAndReport(reportNow: true);
-        return;
-      }
-
-      _paintsBeforeCapture = _paintCount;
-      _requestProbePaint();
-
-      scheduler.addPostFrameCallback((_) {
-        if (_flipGeneration == generation && _phase == _Phase.capturing) {
-          _onCaptureFrameDrawn();
-        }
-      });
-      scheduler.scheduleFrame();
     });
   }
 
-  void _onCaptureFrameDrawn() {
-    final onScreen = _isOnScreenSince(_paintsBeforeCapture);
-    if (!onScreen || !_captureImage()) {
-      // A swipe ends where it started, with nothing new to draw; a
-      // navigation on screen draws its month before it reports.
-      _endAndReport(reportNow: _isGestureControlled || !onScreen);
-      return;
-    }
-    setState(() => _phase = _Phase.animating);
-    final gestureResult = _pendingGestureResult;
-    if (!_isGestureControlled) {
-      _runFlip(forward: true);
-    } else if (gestureResult != null) {
-      _runFlip(forward: gestureResult);
-    }
+  bool get _hasSize {
+    final box = context.findRenderObject();
+    return box is RenderBox && box.hasSize && !box.size.isEmpty;
   }
 
-  /// Captures the prepared turning page. Returns false if its boundary
-  /// is unavailable, has no size, or capture throws. Capture errors are reported.
-  bool _captureImage() {
-    final captureContext =
-        _pageKeys[calendarMonthIndex(_capturedMonth)]?.currentContext;
-    if (captureContext == null) return false;
-    final page = captureContext.findRenderObject()! as RenderRepaintBoundary;
-    if (page.size.isEmpty) return false;
-    final pixelRatio = MediaQuery.maybeDevicePixelRatioOf(context) ?? 1.0;
-    try {
-      _image = page.toImageSync(pixelRatio: pixelRatio);
-    } catch (error, stack) {
-      // Any error: a rasterization failure, a pixel ratio of 0, or, in debug
-      // builds, a page marked for painting after the capture frame's paint.
-      FlutterError.reportError(
-        FlutterErrorDetails(
-          exception: error,
-          stack: stack,
-          library: 'flip_calendar',
-          context: ErrorDescription(
-            'while capturing a calendar page for a page turn',
-          ),
-        ),
-      );
-      return false;
-    }
-    return true;
-  }
-
-  void _disposeImage() {
-    _image?.dispose();
-    _image = null;
-  }
-
-  /// Starts loading the back of [month]'s page from [FlipCalendar.pageBack],
-  /// dropping any earlier back. A back that loads while the turn is still
-  /// being prepared is drawn on the turning page; one that loads later is
-  /// left to the image cache for a later turn.
-  void _loadBack(DateTime month) {
-    _dropBack();
-    final ImageProvider? provider;
-    try {
-      provider = widget.pageBack?.call(month);
-    } catch (error, stack) {
-      _reportBackError(error, stack);
-      return;
-    }
-    if (provider == null) return;
-    final listener = ImageStreamListener((info, _) {
-      if (_phase == _Phase.capturing && _back == null) {
-        _back = info;
-      } else {
-        info.dispose();
-      }
-    }, onError: _reportBackError);
-    _backListener = listener;
-    _backStream = provider.resolve(createLocalImageConfiguration(context))
-      ..addListener(listener);
-  }
-
-  void _dropBack() {
-    final listener = _backListener;
-    if (listener != null) _backStream?.removeListener(listener);
-    _backStream = null;
-    _backListener = null;
-    _back?.dispose();
-    _back = null;
-  }
-
-  /// Runs the flip to 1 if [forward], otherwise to 0, along the style's curve
-  /// from the page's current value.
-  void _runFlip({required bool forward}) {
-    // At the end already, animateTo and animateBack report no status change.
-    if (_flipController.value == (forward ? 1.0 : 0.0)) {
-      _onFlipEnded();
-      return;
-    }
-    _flipEndStatus = forward
-        ? AnimationStatus.completed
-        : AnimationStatus.dismissed;
-    final curve = widget.style.animationCurve;
-    // Last: with a zero duration the status changes inside this call.
-    if (forward) {
-      _flipController.animateTo(1, curve: curve);
-    } else {
-      _flipController.animateBack(0, curve: curve);
-    }
-  }
-
-  void _onFlipStatus(AnimationStatus status) {
-    if (status != _flipEndStatus) return;
-    _flipEndStatus = null;
-    _onFlipEnded();
-  }
-
-  void _onFlipEnded() {
-    if (_isGestureControlled) {
-      _endAndReport(landed: _pendingGestureResult!, reportNow: false);
-      return;
-    }
-    _shownMonth = _targetMonth!;
-    _disposeImage();
-    if (_remainingPages.isNotEmpty) {
-      _prepareFlip(_remainingPages.removeAt(0));
+  void _turnOn() {
+    final remaining = _navigation!.remaining;
+    if (remaining.isEmpty) {
+      _navigation = null;
+      _reportAfterFrame();
       setState(() {});
       return;
     }
-    _endAndReport(reportNow: false);
+    if (!_pages.isAttached) {
+      _endAtOnce();
+      return;
+    }
+    final sheet = _sheets.sheetOf(remaining.removeAt(0));
+    assert(sheet != _shownSheet, 'A navigation turns to the page it shows.');
+    unawaited(_pages.animateToPage(sheet));
   }
 
-  /// Ends the navigation or swipe: goes idle on the month it rests on and
-  /// reports, now if [reportNow], otherwise after the next frame. [landed] is
-  /// true only for a swipe that reached its month, which it then rests on;
-  /// every other ending rests on the controller's month.
-  ///
-  /// It reports, or schedules its report, before it redraws: a redraw that
-  /// throws must not keep the controller busy.
-  void _endAndReport({required bool reportNow, bool landed = false}) {
-    final month = landed ? _targetMonth! : widget.controller.currentMonth;
-    _goIdle();
-    _shownMonth = month;
-    if (reportNow) {
-      _report(landed: landed);
-    } else {
-      _reportAfterFrame(landed: landed);
-    }
+  /// Ends the navigation in progress, or a landing no longer allowed, on the
+  /// controller's position, shown at once, and reports after the frame.
+  void _endAtOnce() {
+    _navigation = null;
+    _reportAfterFrame();
+    _showAtOnce(_controllerPosition);
     setState(() {});
   }
 
-  /// Stops any flip and swipe and drops their state. Leaves the shown month
-  /// and the pending on-screen check as they are.
-  void _goIdle() {
-    _flipGeneration++;
-    _flipEndStatus = null;
-    // Stopping notifies no listener, so this is safe inside a build.
-    _flipController.stop();
-    _disposeImage();
-    _dropBack();
-    _phase = _Phase.idle;
-    _targetMonth = null;
-    _remainingPages = const [];
-    _isGestureControlled = false;
-    _dragActive = false;
-    _pendingGestureResult = null;
-    _isRestricted = false;
-    _fingerStart = PageTurnInputs.standardFingerStart;
-  }
-
   // ---------------------------------------------------------------------------
-  // Swipes
+  // The view's turns
   // ---------------------------------------------------------------------------
 
-  void _onDragBegin(DragDirection direction) {
-    final controller = widget.controller;
-    if (controller.isNavigating) return;
-    final forward = direction == DragDirection.next;
-    final month = controller.currentMonth;
-    final adjacentIndex = calendarMonthIndex(month) + (forward ? 1 : -1);
-    final adjacent = isSupportedCalendarMonthIndex(adjacentIndex)
-        ? calendarMonthFromIndex(adjacentIndex)
-        : month;
-    // Read before the swipe is registered: listeners of that notification may
-    // change it, and the swipe keeps the setting it started with. A calendar
-    // whose animations are paused swipes as with animations off.
-    final animated = controller.animationsEnabled && _tickerMode!.value.enabled;
-    controller.calendarSwipeStarted(this, adjacent);
-    final pages = controller.calendarPages;
-    final restricted = pages.isEmpty;
-    final target = restricted ? adjacent : pages.last;
-    _isGestureControlled = true;
-    _dragActive = true;
-    _isForward = forward;
-    _isRestricted = restricted;
-    _targetMonth = target;
-    if (animated) {
-      _flipController.duration = widget.style.animationDuration;
-      _prepareFlip(target);
+  void _onTurnStart(PageTurnStartDetails details) {
+    _viewTurning = true;
+    var restricted = false;
+    switch (details.cause) {
+      case PageTurnCause.controller:
+        _turnOf = _navigation == null ? null : _TurnOf.navigation;
+      case PageTurnCause.drag:
+      case PageTurnCause.screenReader:
+        restricted = _startSwipe(details);
     }
-    setState(() {});
+    _turnTold = true;
+    widget.onTurnStart?.call(
+      CalendarTurnStartDetails(
+        from: _sheets.monthOf(details.from),
+        to: _sheets.monthOf(details.to),
+        cause: details.cause,
+      ),
+    );
     // Last, once the swipe is registered: a request the host makes from this
     // callback is ignored, as every request is while a swipe is in progress.
-    if (restricted) {
-      widget.onNavigationRestricted?.call();
+    if (restricted) widget.onNavigationRestricted?.call();
+  }
+
+  /// Registers the reader's turn from [details] with the controller, as a
+  /// swipe to the position next to the one shown, and gives whether it is
+  /// restricted.
+  bool _startSwipe(PageTurnStartDetails details) {
+    final controller = _controller;
+    final position = _sheets.monthOf(details.to);
+    final forward = details.to > details.from;
+    _turnOf = _TurnOf.swipe;
+    if (controller.isNavigating || _navigation != null) {
+      // A drag is claimed only while the controller is free, but a re-grip
+      // of a page that falls back starts after that fall-back is reported:
+      // a request that the controller's listeners or onTurnEnd make in
+      // between makes the controller busy first.
+      setState(() {
+        _swipe = _Swipe(
+          sheet: details.to,
+          position: position,
+          forward: forward,
+          restricted: true,
+          duration: Duration.zero,
+          blocked: true,
+        );
+      });
+      return false;
+    }
+    // Read before the swipe is registered: listeners of that notification
+    // may change them, and the swipe keeps what it started with.
+    final duration = controller.animationsEnabled
+        ? widget.style.animationDuration
+        : Duration.zero;
+    final restricted = !controller.calendarAllows(position);
+    controller.calendarSwipeStarted(this, position);
+    setState(() {
+      _swipe = _Swipe(
+        sheet: details.to,
+        position: position,
+        forward: forward,
+        restricted: restricted,
+        duration: duration,
+      );
+    });
+    return restricted;
+  }
+
+  /// Follows the end of the view's turn, then tells [FlipCalendar.onTurnEnd]
+  /// of it, with the position shown once the calendar has followed it.
+  void _onTurnEnd(PageTurnEndDetails details) {
+    _viewTurning = false;
+    final told = _turnTold;
+    _turnTold = false;
+    final turnOf = _turnOf;
+    _turnOf = null;
+    switch (turnOf) {
+      case null:
+        break;
+      case _TurnOf.navigation:
+        if (details.completed) {
+          _shownSheet = details.page;
+          _turnOn();
+        } else {
+          // Dropped by the view: its edge or layout changed, or its build
+          // threw.
+          _endAtOnce();
+        }
+      case _TurnOf.swipe:
+        final swipe = _swipe!;
+        if (details.completed) {
+          _shownSheet = swipe.sheet;
+          _reportLandingAfterFrame(swipe);
+        } else {
+          _swipe = null;
+          // Reported at once, so a drag that grips the page as it falls back
+          // starts a swipe of its own. A blocked swipe owes nothing.
+          if (!swipe.blocked) _report();
+        }
+        setState(() {});
+    }
+    if (told) {
+      widget.onTurnEnd?.call(
+        CalendarTurnEndDetails(
+          month: _sheets.monthOf(_shownSheet),
+          completed: details.completed,
+        ),
+      );
     }
   }
 
-  void _onDragProgress(double turn, double fingerStart) {
-    if (!_dragActive) return;
-    // A flat page is drawn alike whatever its finger start, and a swipe's
-    // finger start changes only while its page lies flat: it is taken when the
-    // page leaves flat, so a grip moving over the flat page rebuilds nothing.
-    if (turn > 0 && fingerStart != _fingerStart) {
-      setState(() => _fingerStart = fingerStart);
-    }
-    final style = widget.style;
-    final limit = _isForward
-        ? style.restrictedNextTurn
-        : style.restrictedPreviousTurn;
-    _flipController.value = _isRestricted ? math.min(turn, limit) : turn;
+  /// Tells [FlipCalendar.onTurnEnd], once the frame is done, of a turn told
+  /// of whose view goes before it ends: as cut short, on the position shown.
+  void _endToldTurn() {
+    if (!_turnTold) return;
+    _turnTold = false;
+    final onTurnEnd = widget.onTurnEnd;
+    if (onTurnEnd == null) return;
+    final details = CalendarTurnEndDetails(
+      month: _sheets.monthOf(_shownSheet),
+      completed: false,
+    );
+    SchedulerBinding.instance.addPostFrameCallback((_) => onTurnEnd(details));
   }
 
-  void _onDragComplete(bool shouldComplete) {
-    if (!_dragActive) return;
-    _dragActive = false;
-    final lands =
-        shouldComplete &&
-        !_isRestricted &&
-        widget.controller.canGoTo(_targetMonth!);
-    _pendingGestureResult = lands;
-    switch (_phase) {
-      case _Phase.animating:
-        _runFlip(forward: lands);
-      case _Phase.idle:
-        _endAndReport(landed: lands, reportNow: false);
-      case _Phase.capturing:
-      // The capture frame applies the decision.
+  /// How far the reader may turn toward [sheet] ([PageTurnView.maxTurnTo]). A
+  /// swipe that started restricted stays restricted, and one whose position
+  /// stops being allowed becomes so.
+  double _maxTurnTo(int sheet) {
+    final swipe = _swipe;
+    if (swipe != null) {
+      if (sheet != swipe.sheet || swipe.blocked) return 0;
+      return swipe.restricted || !_controller.calendarAllows(swipe.position)
+          ? _restrictedTurn(forward: swipe.forward)
+          : 1;
     }
+    if (_navigation != null || _controller.isNavigating) return 0;
+    final month = _sheets.monthOf(sheet);
+    if (month == null && !_sheets.isCover(sheet)) return 0;
+    return _controller.calendarAllows(month)
+        ? 1
+        : _restrictedTurn(forward: sheet > _shownSheet);
+  }
+
+  double _restrictedTurn({required bool forward}) => forward
+      ? widget.style.restrictedNextTurn
+      : widget.style.restrictedPreviousTurn;
+
+  /// The duration of the view's turns that run on their own. While the
+  /// calendar's animations are paused, a page let go lands or falls back at
+  /// once.
+  Duration get _duration {
+    if (_navigation case final navigation?) return navigation.duration;
+    if (!_tickerEnabled) return Duration.zero;
+    if (_swipe case final swipe?) return swipe.duration;
+    return _controller.animationsEnabled
+        ? widget.style.animationDuration
+        : Duration.zero;
   }
 
   // ---------------------------------------------------------------------------
   // Reporting
   // ---------------------------------------------------------------------------
 
-  void _report({bool landed = false}) {
-    if (landed) {
-      _controllerMonth = _shownMonth;
-    }
-    widget.controller.calendarDone(this, landed: landed);
+  void _report() => _controller.calendarDone(this);
+
+  /// Reports after the next frame, unless the calendar drops what it was
+  /// doing first.
+  void _reportAfterFrame() {
+    final generation = _generation;
+    SchedulerBinding.instance
+      ..addPostFrameCallback((_) {
+        if (_generation == generation) _report();
+      })
+      ..scheduleFrame();
   }
 
-  /// Reports after the next frame, unless the calendar leaves its controller
-  /// first.
-  ///
-  /// A swipe that [landed] on a month that is no longer allowed by then shows
-  /// the controller's month again and reports that it did not move.
-  void _reportAfterFrame({bool landed = false}) {
-    final generation = _flipGeneration;
-    SchedulerBinding.instance.addPostFrameCallback((_) {
-      if (_flipGeneration != generation) return;
-      if (landed && !widget.controller.canGoTo(_shownMonth)) {
-        _endAndReport(reportNow: false);
-        return;
-      }
-      _report(landed: landed);
-    });
+  /// Reports after the next frame that [swipe] has landed, unless the
+  /// calendar drops what it was doing first. A swipe whose position is no
+  /// longer allowed by then shows the controller's position again, and
+  /// reports that it did not move.
+  void _reportLandingAfterFrame(_Swipe swipe) {
+    final generation = _generation;
+    SchedulerBinding.instance
+      ..addPostFrameCallback((_) {
+        if (_generation != generation) return;
+        _swipe = null;
+        if (_controller.calendarAllows(swipe.position)) {
+          _controllerAt = swipe.position;
+          _controller.calendarDone(this, landed: true);
+        } else {
+          _endAtOnce();
+        }
+      })
+      ..scheduleFrame();
+  }
+
+  /// Ends a navigation or swipe in progress as the calendar's build throws,
+  /// and reports it: the view goes with the build, and a new one shows the
+  /// controller's position once the calendar builds again. A report already
+  /// scheduled still comes.
+  void _abandonForError() {
+    final swipe = _swipe;
+    if (_navigation != null || (swipe != null && !swipe.blocked)) {
+      _drop();
+      _report();
+    }
+    _swipe = null;
+    _turnOf = null;
+    _showInNewView(_controllerPosition);
   }
 
   // ---------------------------------------------------------------------------
@@ -642,12 +791,13 @@ class _FlipCalendarState extends State<FlipCalendar>
   /// after they resume. A counted paint answers a pending on-screen check
   /// after the frame.
   void _onProbePaint() {
-    if (!_tickerMode!.value.enabled) return;
+    if (!_tickerEnabled) return;
     _paintCount++;
     if (!_onScreenCheckPending) return;
     _onScreenCheckPending = false;
+    final controller = _controller;
     SchedulerBinding.instance.addPostFrameCallback(
-      (_) => widget.controller.calendarOnScreen(),
+      (_) => controller.calendarOnScreen(),
     );
   }
 
@@ -658,9 +808,6 @@ class _FlipCalendarState extends State<FlipCalendar>
     if (renderObject is _RenderOnScreenProbe) renderObject.markNeedsPaint();
   }
 
-  /// Whether the probe made a counted paint after [paintCount] was recorded.
-  bool _isOnScreenSince(int paintCount) => _paintCount > paintCount;
-
   void _updateTickerModeNotifier() {
     final notifier = TickerMode.getValuesNotifier(context);
     if (notifier == _tickerMode) return;
@@ -670,11 +817,12 @@ class _FlipCalendarState extends State<FlipCalendar>
   }
 
   /// Once animations resume, a pending on-screen check needs a paint that
-  /// counts.
+  /// counts. Either way, the view's duration follows.
   void _onTickerModeChanged() {
-    if (_onScreenCheckPending && _tickerMode!.value.enabled) {
+    if (_onScreenCheckPending && _tickerEnabled) {
       _requestProbePaint();
     }
+    setState(() {});
   }
 
   // ---------------------------------------------------------------------------
@@ -684,41 +832,83 @@ class _FlipCalendarState extends State<FlipCalendar>
   @override
   Widget build(BuildContext context) {
     final inputError = _inputError();
-    if (inputError != null) throw inputError;
-    final controller = widget.controller;
+    if (inputError != null) {
+      _abandonForError();
+      throw inputError;
+    }
+    // The cover's place moves with the bounds and today: the view follows
+    // once at rest.
+    if (_atRest && _sheets != _liveSheets) _resetView(_controllerPosition);
+    if (_retired.isNotEmpty) {
+      final retired = [..._retired];
+      _retired.clear();
+      SchedulerBinding.instance.addPostFrameCallback((_) {
+        for (final pages in retired) {
+          pages.dispose();
+        }
+      });
+    }
+    final controller = _controller;
     final today = controller.today;
     final resolvedMinDate = controller.minDate?.resolve(today);
     final resolvedMaxDate = controller.maxDate?.resolve(today);
+    final style = widget.style;
+    final sheets = _sheets;
+    final backBuilder = widget.backBuilder;
+    final cover = widget.cover;
+    final coverBack = cover?.back;
+    final view = _viewGeneration;
 
-    Widget buildPage(DateTime month) {
-      return CalendarGrid(
-        month: month,
-        today: today,
-        selectedDate: widget.selectedDate,
-        resolvedMinDate: resolvedMinDate,
-        resolvedMaxDate: resolvedMaxDate,
-        firstDayOfWeek: widget.firstDayOfWeek,
-        style: widget.style,
-        dayBuilder: widget.dayBuilder,
-        onDayTap: widget.onDayTap,
-      );
-    }
-
-    final content = CalendarGestureHandler(
-      enabled: widget.gesturesEnabled,
-      boundEdge: widget.boundEdge,
-      style: widget.style,
-      onDragBegin: _onDragBegin,
-      onDragProgress: _onDragProgress,
-      onDragComplete: _onDragComplete,
-      child: _buildForPhase(buildPage),
+    return _OnScreenProbe(
+      onPaint: _onProbePaint,
+      child: PageTurnView.sheets(
+        key: ValueKey<int>(_viewGeneration),
+        controller: _pages,
+        sheetCount: sheets.count,
+        frontBuilder: (context, sheet) {
+          if (sheets.isCover(sheet)) return cover?.front(context);
+          // The view reads a page's text as one item; a screen reader reads
+          // each weekday and day of a month on its own.
+          return Semantics(
+            explicitChildNodes: true,
+            child: CalendarGrid(
+              month: sheets.monthOf(sheet)!,
+              today: today,
+              selectedDate: widget.selectedDate,
+              resolvedMinDate: resolvedMinDate,
+              resolvedMaxDate: resolvedMaxDate,
+              firstDayOfWeek: widget.firstDayOfWeek,
+              style: style,
+              dayBuilder: widget.dayBuilder,
+              onDayTap: widget.onDayTap,
+            ),
+          );
+        },
+        backBuilder: backBuilder == null && coverBack == null
+            ? null
+            : (context, sheet) => sheets.isCover(sheet)
+                  ? coverBack?.call(context)
+                  : backBuilder?.call(context, sheets.monthOf(sheet)!),
+        onTurnStart: (details) {
+          if (view == _viewGeneration) _onTurnStart(details);
+        },
+        onTurnEnd: (details) {
+          if (view == _viewGeneration) _onTurnEnd(details);
+        },
+        edge: widget.boundEdge,
+        layout: widget.layout,
+        drag: widget.gesturesEnabled ? style.pageTurnDrag : null,
+        maxTurnTo: _maxTurnTo,
+        preloadPages: widget.preloadMonths,
+        duration: _duration,
+        curve: style.animationCurve,
+        style: style.pageTurnStyle,
+      ),
     );
-
-    return _OnScreenProbe(onPaint: _onProbePaint, child: content);
   }
 
-  /// The error for the first input that is out of range,
-  /// [FlipCalendar.firstDayOfWeek] or a checked style value, or null.
+  /// The error for the first input that breaks its rule, or null. The view
+  /// checks the page-turn style and drag itself.
   ArgumentError? _inputError() {
     final firstDayOfWeek = widget.firstDayOfWeek;
     if (!(firstDayOfWeek >= DateTime.monday &&
@@ -730,6 +920,27 @@ class _FlipCalendarState extends State<FlipCalendar>
         'firstDayOfWeek',
       );
     }
+    if (widget.preloadMonths < 0) {
+      return RangeError.range(widget.preloadMonths, 0, null, 'preloadMonths');
+    }
+    if (widget.cover != null && !widget.controller.hasCover) {
+      return ArgumentError.value(
+        widget.cover,
+        'cover',
+        'Needs a controller with hasCover',
+      );
+    }
+    final layout = widget.layout;
+    if (PageTurnBackTurn.values.any(
+      (backTurn) =>
+          layout == PageTurnLayout.book(cover: true, backTurn: backTurn),
+    )) {
+      return ArgumentError.value(
+        layout,
+        'layout',
+        "Must not set the book's cover: a calendar's cover is its own sheet",
+      );
+    }
     final style = widget.style;
     if (style.weekdayNames.length != 7) {
       return ArgumentError.value(
@@ -738,43 +949,16 @@ class _FlipCalendarState extends State<FlipCalendar>
         'Must contain exactly 7 names',
       );
     }
-    final positiveError =
-        _positiveFiniteError(
-          style.flickDistanceThreshold,
-          'style.flickDistanceThreshold',
-        ) ??
-        _positiveFiniteError(style.dragBoxFraction, 'style.dragBoxFraction');
-    if (positiveError != null) return positiveError;
-    final dragProgressThreshold = style.dragProgressThreshold;
-    if (!(dragProgressThreshold > 0 && dragProgressThreshold <= 1)) {
-      return RangeError.value(
-        dragProgressThreshold,
-        'style.dragProgressThreshold',
-        'Must be greater than 0 and at most 1',
-      );
-    }
-    if (!(style.nearEdgeMaxSpeedUp >= 1)) {
-      return RangeError.range(
-        style.nearEdgeMaxSpeedUp,
-        1,
-        null,
-        'style.nearEdgeMaxSpeedUp',
-      );
-    }
     final restrictedTurnError =
-        _zeroToOneError(style.restrictedNextTurn, 'style.restrictedNextTurn') ??
-        _zeroToOneError(
+        _restrictedTurnError(
+          style.restrictedNextTurn,
+          'style.restrictedNextTurn',
+        ) ??
+        _restrictedTurnError(
           style.restrictedPreviousTurn,
           'style.restrictedPreviousTurn',
         );
     if (restrictedTurnError != null) return restrictedTurnError;
-    if (!(style.flickMaxDuration > Duration.zero)) {
-      return ArgumentError.value(
-        style.flickMaxDuration,
-        'style.flickMaxDuration',
-        'Must be greater than zero',
-      );
-    }
     if (!(style.animationDuration >= Duration.zero)) {
       return ArgumentError.value(
         style.animationDuration,
@@ -799,134 +983,31 @@ class _FlipCalendarState extends State<FlipCalendar>
         _radiusError(style.borderRadius, 'style.borderRadius') ??
         _radiusError(style.todayBorderRadius, 'style.todayBorderRadius');
   }
-
-  Widget _buildForPhase(Widget Function(DateTime month) buildPage) {
-    final hasDistinctTarget =
-        _phase != _Phase.idle && !isSameMonth(_targetMonth!, _shownMonth);
-
-    final months = <DateTime>[
-      if (hasDistinctTarget) _targetMonth!,
-      _shownMonth,
-    ];
-
-    final activeIndices = months.map(calendarMonthIndex).toSet();
-    _pageKeys.removeWhere((index, _) => !activeIndices.contains(index));
-
-    return Stack(
-      fit: StackFit.expand,
-      children: [
-        for (final month in months)
-          _buildMonthPage(
-            month,
-            hasDistinctTarget: hasDistinctTarget,
-            buildPage: buildPage,
-          ),
-        if (_phase == _Phase.animating)
-          PageTurnAnimation(
-            image: _image!,
-            animation: _flipController,
-            direction: _isForward
-                ? PageTurnDirection.forward
-                : PageTurnDirection.backward,
-            edge: widget.boundEdge,
-            backImage: _back?.image,
-            fingerStart: _fingerStart,
-            style: widget.style.pageTurnStyle,
-          ),
-      ],
-    );
-  }
-
-  Widget _buildMonthPage(
-    DateTime month, {
-    required bool hasDistinctTarget,
-    required Widget Function(DateTime month) buildPage,
-  }) {
-    final index = calendarMonthIndex(month);
-    final boundaryKey = _pageKeys.putIfAbsent(index, () => GlobalKey());
-    final isShown = isSameMonth(month, _shownMonth);
-
-    final bool offstage;
-    switch (_phase) {
-      case _Phase.idle:
-        offstage = false;
-      case _Phase.capturing:
-        // Forward: prepare the incoming page without painting it.
-        // Backward: paint it below the shown page for capture.
-        offstage = _isForward && !isShown;
-      case _Phase.animating:
-        offstage = hasDistinctTarget && isSameMonth(month, _capturedMonth);
-    }
-
-    final inactive = _phase == _Phase.animating || !isShown;
-
-    return Positioned.fill(
-      key: ValueKey<int>(index),
-      child: Offstage(
-        offstage: offstage,
-        child: IgnorePointer(
-          ignoring: inactive,
-          child: ExcludeSemantics(
-            excluding: inactive,
-            child: RepaintBoundary(key: boundaryKey, child: buildPage(month)),
-          ),
-        ),
-      ),
-    );
-  }
 }
 
-/// A [RangeError] naming [name] unless [value] is greater than 0 and finite;
-/// otherwise null.
-RangeError? _positiveFiniteError(double value, String name) {
-  if (!(value > 0)) {
-    return RangeError.value(value, name, 'Must be greater than 0');
-  }
-  return _finiteError(value, name);
-}
-
-/// A [RangeError] naming [name] unless [value] is at least 0 and finite;
-/// otherwise null.
+/// A [RangeError] naming [name] unless [value] is at least 0 and finite.
 RangeError? _notNegativeFiniteError(double value, String name) {
   if (!(value >= 0)) return RangeError.range(value, 0, null, name);
-  return _finiteError(value, name);
-}
-
-/// Reports an error from [FlipCalendar.pageBack] or the image it gives.
-void _reportBackError(Object error, StackTrace? stack) {
-  FlutterError.reportError(
-    FlutterErrorDetails(
-      exception: error,
-      stack: stack,
-      library: 'flip_calendar',
-      context: ErrorDescription('while loading the back of a calendar page'),
-    ),
-  );
-}
-
-/// A [RangeError] naming [name] unless [value] is at least 0 and at most 1;
-/// otherwise null.
-RangeError? _zeroToOneError(double value, String name) {
-  if (value >= 0 && value <= 1) return null;
-  return RangeError.range(value, 0, 1, name);
-}
-
-/// A [RangeError] naming [name] unless [value] is finite; otherwise null.
-RangeError? _finiteError(double value, String name) {
   if (value.isFinite) return null;
   return RangeError.value(value, name, 'Must be finite');
 }
 
-/// An [ArgumentError] naming [name] unless every side of [insets] is finite
-/// and not negative; otherwise null.
+/// A [RangeError] naming [name] unless [value], a turn that cannot land, is
+/// at least 0 and less than 1.
+RangeError? _restrictedTurnError(double value, String name) {
+  if (value >= 0 && value < 1) return null;
+  return RangeError.value(value, name, 'Must be at least 0 and less than 1');
+}
+
+/// An [ArgumentError] naming [name] unless [insets] are finite, not negative.
 ArgumentError? _insetsError(EdgeInsets insets, String name) {
   final sides = [insets.left, insets.top, insets.right, insets.bottom];
   if (sides.every((side) => side >= 0 && side.isFinite)) return null;
   return ArgumentError.value(insets, name, 'Must be finite and not negative');
 }
 
-/// An [ArgumentError] naming [name] unless both axes of every corner of
-/// [borderRadius] are finite and not negative; otherwise null.
+/// An [ArgumentError] naming [name] unless [borderRadius]'s radii are finite,
+/// not negative.
 ArgumentError? _radiusError(BorderRadius borderRadius, String name) {
   final axes = [
     for (final corner in [

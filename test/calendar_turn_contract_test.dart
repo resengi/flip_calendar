@@ -1,9 +1,8 @@
-import 'dart:ui' as ui;
-
 import 'package:flip_calendar/flip_calendar.dart';
-import 'package:flutter/material.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:page_turn_animation/page_turn_animation.dart';
+
+import 'test_support.dart';
 
 class _Cell extends StatefulWidget {
   const _Cell({
@@ -54,42 +53,25 @@ class _CellState extends State<_Cell> {
   );
 }
 
-Future<void> _expectReadyImage(WidgetTester tester) async {
-  final image = tester
-      .widget<PageTurnAnimation>(find.byType(PageTurnAnimation))
-      .image;
-  final pixels = await tester.runAsync(
-    () => image.toByteData(format: ui.ImageByteFormat.rawRgba),
-  );
-  expect(pixels, isNotNull);
-  final data = pixels!;
-  final bytes = data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
-  var ready = 0;
-  var waiting = 0;
-  for (var i = 0; i < bytes.length; i += 4) {
-    if (bytes[i] == 0 &&
-        bytes[i + 1] == 255 &&
-        bytes[i + 2] == 0 &&
-        bytes[i + 3] == 255) {
-      ready++;
-    }
-    if (bytes[i] == 255 &&
-        bytes[i + 1] == 0 &&
-        bytes[i + 2] == 255 &&
-        bytes[i + 3] == 255) {
-      waiting++;
-    }
-  }
-  expect(ready, greaterThan(0));
-  expect(waiting, 0);
+/// The key of the boundary around the calendar under test.
+final _screen = GlobalKey();
+
+/// Expects the calendar as drawn now, a page turn included, to show ready
+/// cells (green) and none still waiting (magenta).
+Future<void> _expectReadyScreen(WidgetTester tester) async {
+  final pixels = await pixelsOf(tester, _screen);
+  expect(countLike(pixels, const Color(0xFF00FF00)), greaterThan(0));
+  expect(countLike(pixels, const Color(0xFFFF00FF)), 0);
 }
 
 void main() {
   late CalendarController controller;
   late Map<DateTime, _CellState> states;
   late List<DateTime> disposed;
+  late TurnWatch turns;
 
   setUp(() {
+    turns = TurnWatch();
     controller = CalendarController(initialMonth: DateTime(2024, 6));
     states = {};
     disposed = [];
@@ -104,18 +86,23 @@ void main() {
     CalendarStyle style = const CalendarStyle(),
     PageTurnEdge boundEdge = PageTurnEdge.top,
     CalendarController? otherController,
+    int preloadMonths = 1,
     Widget Function(BuildContext, CalendarDayData)? dayBuilder,
-  }) => MaterialApp(
-    home: Scaffold(
-      body: TickerMode(
-        enabled: tickerEnabled,
+  }) => testHost(
+    TickerMode(
+      enabled: tickerEnabled,
+      child: RepaintBoundary(
+        key: _screen,
         child: SizedBox(
           width: 300,
           height: 400,
           child: FlipCalendar(
             controller: otherController ?? controller,
+            onTurnStart: turns.started,
+            onTurnEnd: turns.ended,
             gesturesEnabled: gesturesEnabled,
             boundEdge: boundEdge,
+            preloadMonths: preloadMonths,
             style: style,
             dayBuilder:
                 dayBuilder ??
@@ -141,23 +128,28 @@ void main() {
       await tester.pumpWidget(subject());
       final original = states[DateTime(2024, 6, 1)];
       final target = DateTime(2024, forward ? 7 : 5, 1);
-      controller.goToMonth(target);
-      await tester.pump();
+      final beyond = DateTime(2024, forward ? 5 : 7, 1);
+      // The months next to June are built, out of sight, before any turn.
       final incoming = states[target];
       expect(incoming, isNotNull);
-      expect(states[DateTime(2024, 6, 1)], same(original));
-      expect(disposed, isNot(contains(DateTime(2024, 6, 1))));
-      if (!forward) await tester.pump();
+
+      controller.goToMonth(target);
       await tester.pump();
+      await tester.pump();
+      expect(states[DateTime(2024, 6, 1)], same(original));
       expect(states[target], same(incoming));
-      expect(disposed, isNot(contains(target)));
+
       await tester.pumpAndSettle();
       expect(controller.isNavigating, isFalse);
       expect(states[target], same(incoming));
-      expect(disposed, contains(DateTime(2024, 6, 1)));
+      // June is next to the month shown, and keeps its state; the month on
+      // its other side is two months from it, and is disposed.
+      expect(disposed, isNot(contains(DateTime(2024, 6, 1))));
+      expect(disposed, contains(beyond));
+
       controller.goToMonth(DateTime(2024, 6));
       await tester.pumpAndSettle();
-      expect(states[DateTime(2024, 6, 1)], isNot(same(original)));
+      expect(states[DateTime(2024, 6, 1)], same(original));
       await tester.pumpWidget(const SizedBox.shrink());
     });
 
@@ -177,9 +169,31 @@ void main() {
       expect(controller.currentMonth, DateTime(2024, 6));
       expect(controller.isNavigating, isFalse);
       expect(states[DateTime(2024, 6, 1)], same(original));
-      expect(disposed, contains(DateTime(2024, forward ? 7 : 5, 1)));
-      expect(disposed, isNot(contains(DateTime(2024, 6, 1))));
+      expect(disposed, isEmpty);
       await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  for (final paused in [false, true]) {
+    testWidgets('a navigation shown at once keeps the cells of the months '
+        'that stay built: paused=$paused', (tester) async {
+      // With animations off, or paused, as on a hidden tab, the month
+      // changes without a page turn.
+      controller.animationsEnabled = paused;
+      await tester.pumpWidget(subject(tickerEnabled: !paused));
+      final june = states[DateTime(2024, 6, 1)];
+      final july = states[DateTime(2024, 7, 1)];
+      expect(july, isNotNull);
+
+      controller.nextMonth();
+      await tester.pumpAndSettle();
+
+      expect(controller.currentMonth, DateTime(2024, 7));
+      expect(states[DateTime(2024, 6, 1)], same(june));
+      expect(states[DateTime(2024, 7, 1)], same(july));
+      expect(states[DateTime(2024, 8, 1)], isNotNull);
+      // Only May, no longer next to the month shown, goes.
+      expect({for (final date in disposed) date.month}, {5});
     });
   }
 
@@ -190,6 +204,7 @@ void main() {
     controller.goToMonth(DateTime(2024, 8));
     await tester.pump();
     final july = states[DateTime(2024, 7, 1)];
+    expect(july, isNotNull);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 325));
     await tester.pump(const Duration(milliseconds: 325));
@@ -198,7 +213,9 @@ void main() {
     await tester.pumpAndSettle();
     expect(controller.currentMonth, DateTime(2024, 8));
     expect(controller.isNavigating, isFalse);
-    expect(disposed, contains(DateTime(2024, 7, 1)));
+    // July is next to August and stays; June is two months away.
+    expect(states[DateTime(2024, 7, 1)], same(july));
+    expect(disposed, contains(DateTime(2024, 6, 1)));
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
@@ -241,21 +258,20 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('a backward image includes its first post-frame update', (
-    tester,
-  ) async {
+  testWidgets('a backward turn pictures a preloaded month with its first '
+      'post-frame update', (tester) async {
     await tester.pumpWidget(subject(updateAfterFrame: true));
     await tester.pumpAndSettle();
     controller.previousMonth();
     await tester.pump();
-    await tester.pump();
-    await tester.pump();
-    await _expectReadyImage(tester);
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(turns.turning, isTrue);
+    await _expectReadyScreen(tester);
     await tester.pumpAndSettle();
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('a forward image includes completed future content', (
+  testWidgets('a forward turn pictures completed future content', (
     tester,
   ) async {
     final ready = Future<String>.value('ready');
@@ -275,8 +291,9 @@ void main() {
     await tester.pumpAndSettle();
     controller.nextMonth();
     await tester.pump();
-    await tester.pump();
-    await _expectReadyImage(tester);
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(turns.turning, isTrue);
+    await _expectReadyScreen(tester);
     await tester.pumpAndSettle();
     await tester.pumpWidget(const SizedBox.shrink());
   });
@@ -444,20 +461,18 @@ void main() {
       height: 400,
       child: FlipCalendar(
         controller: controller,
+        onTurnStart: turns.started,
+        onTurnEnd: turns.ended,
         dayBuilder: (context, data) => Text('${data.date.month}'),
       ),
     );
-    await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(body: Row(children: [calendar(), calendar()])),
-      ),
-    );
+    await tester.pumpWidget(testHost(Row(children: [calendar(), calendar()])));
     await tester.drag(find.byType(FlipCalendar).first, const Offset(0, -200));
     await tester.pumpAndSettle();
     expect(returned, isTrue);
     expect(controller.currentMonth, DateTime(2024, 6));
     expect(controller.isNavigating, isFalse);
-    expect(find.byType(PageTurnAnimation), findsNothing);
+    expect(turns.turning, isFalse);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
@@ -472,13 +487,15 @@ void main() {
     var restricted = 0;
     controller.addListener(() => notifications++);
     await tester.pumpWidget(
-      MaterialApp(
-        home: SizedBox(
+      testHost(
+        SizedBox(
           width: 300,
           height: 400,
           child: FlipCalendar(
             controller: controller,
             onNavigationRestricted: () => restricted++,
+            onTurnStart: turns.started,
+            onTurnEnd: turns.ended,
             dayBuilder: (context, data) => const SizedBox.expand(),
           ),
         ),
@@ -494,13 +511,12 @@ void main() {
     await tester.pumpAndSettle();
     expect(notifications, 0);
     expect(restricted, 0);
-    expect(find.byType(PageTurnAnimation), findsNothing);
+    expect(turns.turning, isFalse);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('a same-month restricted turn keeps its underneath page', (
-    tester,
-  ) async {
+  testWidgets('a swipe past the first month is not taken, and keeps its '
+      'page', (tester) async {
     controller.dispose();
     controller = CalendarController(initialMonth: DateTime(-271821, 5));
     await tester.pumpWidget(subject());
@@ -511,7 +527,8 @@ void main() {
     await gesture.moveBy(const Offset(0, 100));
     await tester.pump();
     await tester.pump();
-    expect(find.byType(PageTurnAnimation), findsOneWidget);
+    expect(turns.turning, isFalse);
+    expect(controller.isNavigating, isFalse);
     expect(find.byType(_Cell), findsNWidgets(31));
     await gesture.cancel();
     await tester.pumpAndSettle();
@@ -521,53 +538,51 @@ void main() {
   });
 
   for (final swipe in [false, true]) {
-    testWidgets('duration changes affect the next operation: swipe=$swipe', (
-      tester,
-    ) async {
+    testWidgets('a change of animationDuration applies from the next '
+        'operation: swipe=$swipe', (tester) async {
       const initial = CalendarStyle(
         animationDuration: Duration(milliseconds: 800),
       );
       const updated = CalendarStyle(
         animationDuration: Duration(milliseconds: 1200),
       );
-      await tester.pumpWidget(subject(style: initial));
-      if (swipe) {
-        final gesture = await tester.startGesture(
-          tester.getCenter(find.byType(FlipCalendar)),
-        );
-        await gesture.moveBy(const Offset(0, -20));
-        await gesture.moveBy(const Offset(0, -200));
-        await tester.pump();
-        await tester.pump();
-        await tester.pumpWidget(subject(style: updated));
-        final animation =
-            tester
-                    .widget<PageTurnAnimation>(find.byType(PageTurnAnimation))
-                    .animation
-                as AnimationController;
-        expect(animation.duration, initial.animationDuration);
-        await gesture.up();
-      } else {
-        controller.nextMonth();
-        await tester.pump();
-        await tester.pumpWidget(subject(style: updated));
-        final animation =
-            tester
-                    .widget<PageTurnAnimation>(find.byType(PageTurnAnimation))
-                    .animation
-                as AnimationController;
-        expect(animation.duration, initial.animationDuration);
+
+      /// How long a swipe let go part-way, or a navigation, turns, with the
+      /// duration [changed] once it has started. It ends back on June.
+      Future<Duration> operationTime({required bool changed}) async {
+        await tester.pumpWidget(subject(style: initial));
+        if (swipe) {
+          final gesture = await tester.startGesture(
+            tester.getCenter(find.byType(FlipCalendar)),
+          );
+          await gesture.moveBy(const Offset(0, -20));
+          await gesture.moveBy(const Offset(0, -200));
+          await tester.pump();
+          if (changed) await tester.pumpWidget(subject(style: updated));
+          await gesture.up();
+        } else {
+          controller.nextMonth();
+          await tester.pump();
+          await tester.pump();
+          if (changed) await tester.pumpWidget(subject(style: updated));
+        }
+        final time = await turns.timeToEnd(tester);
+        await tester.pumpAndSettle();
+        controller.goToMonth(DateTime(2024, 6));
+        await tester.pumpAndSettle();
+        return time;
       }
-      await tester.pumpAndSettle();
+
+      final unchanged = await operationTime(changed: false);
+      final changed = await operationTime(changed: true);
+      expect(changed.inMilliseconds, closeTo(unchanged.inMilliseconds, 10));
+
+      await tester.pumpWidget(subject(style: updated));
       controller.nextMonth();
       await tester.pump();
       await tester.pump();
-      final animation =
-          tester
-                  .widget<PageTurnAnimation>(find.byType(PageTurnAnimation))
-                  .animation
-              as AnimationController;
-      expect(animation.duration, updated.animationDuration);
+      final next = await turns.timeToEnd(tester);
+      expect(next.inMilliseconds, closeTo(1200, 20));
       await tester.pumpAndSettle();
       await tester.pumpWidget(const SizedBox.shrink());
     });

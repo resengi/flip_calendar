@@ -30,6 +30,9 @@ import '../utils/date_utils.dart';
 /// Any number of calendars can use one controller, and a calendar can switch
 /// controllers.
 ///
+/// A controller can have a cover before its months, as a wall calendar does
+/// ([hasCover]).
+///
 /// ```dart
 /// final controller = CalendarController();
 /// controller.addListener(() {
@@ -54,10 +57,14 @@ class CalendarController extends ChangeNotifier {
   /// clock, [today] is read from the device clock when needed, and a calendar
   /// shows a new day only when something rebuilds it.
   ///
+  /// [hasCover] gives the controller a cover, and [startOnCover] starts it on
+  /// the cover, with no [initialMonth].
+  ///
   /// Throws an [ArgumentError] if [minDate] resolves after [maxDate] today, if
-  /// a bound resolves outside the dates [DateTime] supports, or if the
-  /// starting month has no allowed day or cannot form a complete grid, and
-  /// a [RangeError] if [maxAnimatedMonthJump] is negative.
+  /// a bound resolves outside the dates [DateTime] supports, if the starting
+  /// month has no allowed day or cannot form a complete grid, or if
+  /// [startOnCover] is given without [hasCover] or with an [initialMonth];
+  /// and a [RangeError] if [maxAnimatedMonthJump] is negative.
   CalendarController({
     DateTime? initialMonth,
     ValueListenable<DateTime>? clock,
@@ -67,6 +74,8 @@ class CalendarController extends ChangeNotifier {
     int maxAnimatedMonthJump = 6,
     MultiMonthAnimationMode multiMonthAnimationMode =
         MultiMonthAnimationMode.sequential,
+    bool hasCover = false,
+    bool startOnCover = false,
   }) : this._(
          initialMonth,
          clock,
@@ -76,6 +85,8 @@ class CalendarController extends ChangeNotifier {
          animationsEnabled,
          maxAnimatedMonthJump,
          multiMonthAnimationMode,
+         hasCover,
+         _checkStartOnCover(startOnCover, hasCover, initialMonth),
        );
 
   /// The public constructor's work, with today read once, as [today].
@@ -88,6 +99,8 @@ class CalendarController extends ChangeNotifier {
     bool animationsEnabled,
     int maxAnimatedMonthJump,
     MultiMonthAnimationMode multiMonthAnimationMode,
+    this.hasCover,
+    bool startOnCover,
   ) : _clock = clock,
       _clockDay = clock == null ? null : today,
       _minDate = minDate,
@@ -98,13 +111,21 @@ class CalendarController extends ChangeNotifier {
         'maxAnimatedMonthJump',
       ),
       _multiMonthAnimationMode = multiMonthAnimationMode,
-      _currentMonth = _startingMonth(initialMonth, today, minDate, maxDate) {
+      _month = _startingPosition(
+        initialMonth,
+        today,
+        minDate,
+        maxDate,
+        onCover: startOnCover,
+      ) {
     clock?.addListener(_onClockTick);
   }
 
   final ValueListenable<DateTime>? _clock;
   DateTime? _clockDay;
-  DateTime _currentMonth;
+
+  /// The month the controller is on, or null on its cover.
+  DateTime? _month;
   DateConstraint? _minDate;
   DateConstraint? _maxDate;
   bool _animationsEnabled;
@@ -112,7 +133,7 @@ class CalendarController extends ChangeNotifier {
   MultiMonthAnimationMode _multiMonthAnimationMode;
   final Set<ControlledCalendar> _calendars = {};
   final Set<ControlledCalendar> _owing = {};
-  List<DateTime> _pages = const [];
+  List<DateTime?> _pages = const [];
   Completer<void>? _atRest;
   Completer<void>? _shown;
   bool _notificationScheduled = false;
@@ -123,7 +144,26 @@ class CalendarController extends ChangeNotifier {
   /// An accepted request sets it at once, so it can be read right after
   /// the call. A swipe sets it only once it has landed; until then it is
   /// the month the swipe started from.
-  DateTime get currentMonth => _currentMonth;
+  ///
+  /// On the cover ([isOnCover]), it is the month the cover opens onto, the
+  /// first allowed month ([hasCover]).
+  DateTime get currentMonth =>
+      _month ?? calendarMonthFromIndex(_firstMonthIndex(today));
+
+  /// Whether the controller has a cover, as a wall calendar does, which its
+  /// calendars show while it is on it ([isOnCover]). Fixed for the
+  /// controller's life.
+  ///
+  /// The cover comes just before the first allowed month (the month of
+  /// [minDate] today, or with no lower bound the first month a calendar can
+  /// show), or before the month the controller is on if the bounds have left
+  /// it behind. [goToCover], and [previousMonth] from a month with no allowed
+  /// month before it, turn to the cover while a month is allowed.
+  final bool hasCover;
+
+  /// Whether the controller is on its cover ([hasCover]). Only a navigation
+  /// changes it.
+  bool get isOnCover => _month == null;
 
   /// Today's date: the calendar day of the clock's value, or of the device
   /// clock when there is no clock, as a local `DateTime(year, month, day)`.
@@ -143,8 +183,8 @@ class CalendarController extends ChangeNotifier {
   ///
   /// Throws an [ArgumentError] if [minDate] resolves after [maxDate] today,
   /// or if a bound resolves outside the dates [DateTime] supports. Notifies
-  /// listeners only if a bound changed by value. The month on screen
-  /// is not moved, even if it no longer has an allowed day.
+  /// listeners only if a bound changed by value. The controller stays where
+  /// it is, even on a month that no longer has an allowed day.
   void setBounds(DateConstraint? minDate, DateConstraint? maxDate) {
     _resolveNotCrossed(minDate, maxDate, today);
     if (minDate == _minDate && maxDate == _maxDate) return;
@@ -239,16 +279,17 @@ class CalendarController extends ChangeNotifier {
   /// month it would land on; empty if nothing would move, including while
   /// [isNavigating].
   ///
-  /// The list starts with [currentMonth] when the navigation animates. It
-  /// answers as if the calendar is on screen: a calendar that is not on screen
-  /// when the request is made shows only the last month.
+  /// The list starts with [currentMonth] when the navigation animates, or
+  /// from the cover with the first month shown. It answers as if the calendar
+  /// is on screen: a calendar that is not on screen when the request is made
+  /// shows only the last month.
   ///
   /// The answer is exact for a request made before anything else changes. A
   /// setting, the bounds, today, or a swipe that starts or lands in between
   /// can change the pages the request shows, so a host that loads these
   /// months should request the month right after asking.
   List<DateTime> monthsOnWayTo(DateTime month) {
-    return _pagesTo(calendarMonthIndex(month), today);
+    return _pagesTo(calendarMonthIndex(month), today).nonNulls.toList();
   }
 
   /// Completes when no navigation is in progress: at once if none is,
@@ -297,23 +338,47 @@ class CalendarController extends ChangeNotifier {
   /// direction of [month] from [currentMonth]; if there is none, or it lands
   /// on [currentMonth], nothing happens. An accepted navigation sets
   /// [currentMonth] at once and notifies listeners.
-  void goToMonth(DateTime month) => _goTo(calendarMonthIndex(month), today);
+  /// From the cover, a request for any allowed month opens the cover and
+  /// turns to it.
+  void goToMonth(DateTime month) =>
+      _accept(_pagesTo(calendarMonthIndex(month), today));
 
-  /// Navigates to the next month, as [goToMonth] does.
+  /// Navigates to the next month, as [goToMonth] does. From the cover, opens
+  /// it onto [currentMonth].
   void nextMonth() {
-    _goTo(calendarMonthIndex(_currentMonth) + 1, today);
+    final today = this.today;
+    _accept(_pagesTo(_currentIndex(today) + 1, today));
   }
 
-  /// Navigates to the previous month, as [goToMonth] does.
+  /// Navigates to the previous month, as [goToMonth] does. With a cover, from
+  /// a month with no allowed month before it, turns back to the cover as
+  /// [goToCover] does.
   void previousMonth() {
-    _goTo(calendarMonthIndex(_currentMonth) - 1, today);
+    final today = this.today;
+    final pages = _pagesTo(_currentIndex(today) - 1, today);
+    _accept(pages.isEmpty && hasCover ? _pagesToCover(today) : pages);
+  }
+
+  /// Turns back to the cover, closing the calendar, through the months on the
+  /// way as [goToMonth] does, the cover counting as one turn.
+  ///
+  /// Ignored while [isNavigating], on the cover, or while no month is
+  /// allowed. An accepted request sets [isOnCover] at once and notifies
+  /// listeners. Throws a [StateError] for a controller without [hasCover].
+  void goToCover() {
+    if (!hasCover) {
+      throw StateError(
+        'This CalendarController has no cover: create it with hasCover: true.',
+      );
+    }
+    _accept(_pagesToCover(today));
   }
 
   /// Navigates to [today]'s month, as [goToMonth] does. Today is read once,
   /// for the target and the bounds alike.
   void goToToday() {
     final today = this.today;
-    _goTo(calendarMonthIndex(today), today);
+    _accept(_pagesTo(calendarMonthIndex(today), today));
   }
 
   /// Navigates to [month], from 1 to 12, of [year], as [goToMonth] does.
@@ -362,25 +427,28 @@ class CalendarController extends ChangeNotifier {
   }
 
   /// A swipe toward [month], the month next to [currentMonth] in the swipe's
-  /// direction, began on [calendar]. If the adjacent grid is unsupported,
-  /// [month] is [currentMonth]. Called only while not [isNavigating].
+  /// direction, or toward the cover when [month] is null, began on
+  /// [calendar]. Called only while not [isNavigating].
   ///
   /// Records as [calendarPages] the pages a request for [month] would show
-  /// now, by the rule of [monthsOnWayTo]: empty if nothing would move,
-  /// otherwise ending with the month the swipe lands on. Settings changed
-  /// during the swipe don't change them. Then [calendar] owes the swipe, and
-  /// listeners are notified.
+  /// now, by the rule of [monthsOnWayTo], or [goToCover]'s: empty if nothing
+  /// would move, otherwise ending with where the swipe lands. Settings
+  /// changed during the swipe don't change them. Then [calendar] owes the
+  /// swipe, and listeners are notified.
   @internal
-  void calendarSwipeStarted(ControlledCalendar calendar, DateTime month) {
-    _pages = _pagesTo(calendarMonthIndex(month), today);
+  void calendarSwipeStarted(ControlledCalendar calendar, DateTime? month) {
+    final today = this.today;
+    _pages = month == null
+        ? _pagesToCover(today)
+        : _pagesTo(calendarMonthIndex(month), today);
     _owing.add(calendar);
     _notify();
   }
 
   /// [calendar], which owes the navigation in progress, has shown its result.
   ///
-  /// [landed] is true for a swipe that reached its month: [currentMonth]
-  /// becomes the last recorded page, and the other joined calendars owe the
+  /// [landed] is true for a swipe that reached its position: the controller
+  /// moves to the last recorded page, and the other joined calendars owe the
   /// navigation and show the recorded pages. Ignored after disposal.
   @internal
   void calendarDone(ControlledCalendar calendar, {bool landed = false}) {
@@ -388,7 +456,7 @@ class CalendarController extends ChangeNotifier {
     _owing.remove(calendar);
     if (landed) {
       _owing.addAll(_calendars.where((joined) => joined != calendar));
-      _currentMonth = _pages.last;
+      _month = _pages.last;
     }
     final settled = _owing.isEmpty;
     if (settled) _settle();
@@ -408,9 +476,23 @@ class CalendarController extends ChangeNotifier {
 
   /// The pages of the navigation in progress, by the rule of
   /// [monthsOnWayTo], recorded when a navigation is accepted or a swipe
-  /// starts; empty at rest.
+  /// starts; empty at rest. Null is the cover, first or last.
   @internal
-  List<DateTime> get calendarPages => _pages;
+  List<DateTime?> get calendarPages => _pages;
+
+  /// The month index of the month the cover comes before ([hasCover]).
+  @internal
+  int get calendarFirstMonthIndex => _coverIndex(today) + 1;
+
+  /// Whether a swipe may land on [position]: a month with an allowed day
+  /// ([canGoTo]), or, when null, the cover while a month is allowed.
+  @internal
+  bool calendarAllows(DateTime? position) {
+    final (:min, :max) = _resolvedBounds(today);
+    return position == null
+        ? hasCover && _anyMonthAllowed(min, max)
+        : _hasAllowedDay(position, min, max);
+  }
 
   @override
   void dispose() {
@@ -455,11 +537,10 @@ class CalendarController extends ChangeNotifier {
     }, debugLabel: 'CalendarController.notify');
   }
 
-  /// The navigation of [goToMonth], with the bounds resolved against [today].
-  void _goTo(int month, DateTime today) {
-    final pages = _pagesTo(month, today);
+  /// Accepts a navigation that shows [pages], unless they are empty.
+  void _accept(List<DateTime?> pages) {
     if (pages.isEmpty) return;
-    _currentMonth = pages.last;
+    _month = pages.last;
     if (_calendars.isNotEmpty) {
       _owing.addAll(_calendars);
       _pages = pages;
@@ -467,25 +548,80 @@ class CalendarController extends ChangeNotifier {
     _notify();
   }
 
-  /// The answer of [monthsOnWayTo], with the bounds resolved against [today].
-  List<DateTime> _pagesTo(int month, DateTime today) {
+  /// The month index of [minDate]'s month, or of the first month a calendar
+  /// can show, the bounds resolved against [today].
+  int _firstMonthIndex(DateTime today) {
+    final min = _minDate?.resolve(today);
+    return min == null
+        ? firstCalendarMonthIndex
+        : calendarMonthIndex(
+            min,
+          ).clamp(firstCalendarMonthIndex, lastCalendarMonthIndex);
+  }
+
+  /// The month index the cover takes, the bounds resolved against [today].
+  int _coverIndex(DateTime today) {
+    final first = _firstMonthIndex(today);
+    final month = _month;
+    final opensOnto = month == null
+        ? first
+        : math.min(first, calendarMonthIndex(month));
+    return opensOnto - 1;
+  }
+
+  int _currentIndex(DateTime today) {
+    final month = _month;
+    return month == null ? _coverIndex(today) : calendarMonthIndex(month);
+  }
+
+  /// The pages of a navigation request for [month]'s month index
+  /// ([monthsOnWayTo], with the cover), the bounds resolved against [today].
+  List<DateTime?> _pagesTo(int month, DateTime today) {
     if (isNavigating) return [];
     final (:min, :max) = _resolvedBounds(today);
-    final landing = _landingMonth(month, min, max);
-    return landing == null ? [] : _pagesBetween(_currentMonth, landing);
+    final current = _currentIndex(today);
+    final landing = _landingMonth(month, min, max, current);
+    return landing == null
+        ? []
+        : _pagesBetween(
+            current,
+            calendarMonthIndex(landing),
+            fromCover: isOnCover,
+          );
+  }
+
+  /// The pages of [goToCover], the bounds resolved against [today].
+  List<DateTime?> _pagesToCover(DateTime today) {
+    final month = _month;
+    final (:min, :max) = _resolvedBounds(today);
+    if (isNavigating ||
+        !hasCover ||
+        month == null ||
+        !_anyMonthAllowed(min, max)) {
+      return [];
+    }
+    return _pagesBetween(
+      calendarMonthIndex(month),
+      _coverIndex(today),
+      toCover: true,
+    );
   }
 
   ({DateTime? min, DateTime? max}) _resolvedBounds(DateTime today) {
     return (min: _minDate?.resolve(today), max: _maxDate?.resolve(today));
   }
 
-  /// The month a request for [target]'s month index lands on, or null if
-  /// nothing would move.
-  DateTime? _landingMonth(int target, DateTime? min, DateTime? max) {
+  /// The month a request for [target]'s month index lands on from the
+  /// position at month index [current], or null if nothing would move.
+  DateTime? _landingMonth(
+    int target,
+    DateTime? min,
+    DateTime? max,
+    int current,
+  ) {
     final (:first, :last) = _allowedMonthRange(min, max);
     if (first > last) return null;
     final nearest = math.max(first, math.min(target, last));
-    final current = calendarMonthIndex(_currentMonth);
     if (nearest == current ||
         (nearest - current).sign != (target - current).sign) {
       return null;
@@ -493,18 +629,32 @@ class CalendarController extends ChangeNotifier {
     return calendarMonthFromIndex(nearest);
   }
 
-  /// The pages shown on the way from [from] to [to], two different months.
-  List<DateTime> _pagesBetween(DateTime from, DateTime to) {
-    if (!_animationsEnabled) return [to];
+  /// The pages shown on the way from the month index [from] to the month
+  /// index [to], two different positions: null for the cover, at [from] if
+  /// [fromCover] or at [to] if [toCover]. The cover counts as one turn.
+  List<DateTime?> _pagesBetween(
+    int from,
+    int to, {
+    bool fromCover = false,
+    bool toCover = false,
+  }) {
+    DateTime? at(int index) {
+      if ((fromCover && index == from) || (toCover && index == to)) {
+        return null;
+      }
+      return calendarMonthFromIndex(index);
+    }
+
+    if (!_animationsEnabled) return [at(to)];
     switch (_multiMonthAnimationMode) {
       case MultiMonthAnimationMode.directJump:
-        return [from, to];
+        return [at(from), at(to)];
       case MultiMonthAnimationMode.sequential:
-        final distance = monthsDelta(from, to);
-        if (distance.abs() > _maxAnimatedMonthJump) return [to];
+        final distance = to - from;
+        if (distance.abs() > _maxAnimatedMonthJump) return [at(to)];
         return [
           for (var step = 0; step <= distance.abs(); step++)
-            DateTime(from.year, from.month + step * distance.sign, 1),
+            at(from + step * distance.sign),
         ];
     }
   }
@@ -513,13 +663,41 @@ class CalendarController extends ChangeNotifier {
     return normalizeDate(clock?.value ?? DateTime.now());
   }
 
-  static DateTime _startingMonth(
+  /// [startOnCover], checked against [hasCover] and [initialMonth].
+  static bool _checkStartOnCover(
+    bool startOnCover,
+    bool hasCover,
+    DateTime? initialMonth,
+  ) {
+    if (!startOnCover) return false;
+    if (!hasCover) {
+      throw ArgumentError.value(
+        startOnCover,
+        'startOnCover',
+        'Needs a controller with hasCover',
+      );
+    }
+    if (initialMonth != null) {
+      throw ArgumentError.value(
+        initialMonth,
+        'initialMonth',
+        'Must be null for a controller that starts on its cover',
+      );
+    }
+    return true;
+  }
+
+  /// Where a controller starts: on its cover, null, if [onCover], otherwise
+  /// on [initialMonth]'s month or today's, checked as the constructor says.
+  static DateTime? _startingPosition(
     DateTime? initialMonth,
     DateTime today,
     DateConstraint? minDate,
-    DateConstraint? maxDate,
-  ) {
+    DateConstraint? maxDate, {
+    required bool onCover,
+  }) {
     final (:min, :max) = _resolveNotCrossed(minDate, maxDate, today);
+    if (onCover) return null;
     final requested = initialMonth ?? today;
     if (!isSupportedCalendarMonthIndex(calendarMonthIndex(requested))) {
       throw ArgumentError.value(
@@ -552,6 +730,11 @@ class CalendarController extends ChangeNotifier {
 
   static bool _isCrossed(DateTime? min, DateTime? max) {
     return min != null && max != null && min.isAfter(max);
+  }
+
+  static bool _anyMonthAllowed(DateTime? min, DateTime? max) {
+    final (:first, :last) = _allowedMonthRange(min, max);
+    return first <= last;
   }
 
   static ({int first, int last}) _allowedMonthRange(

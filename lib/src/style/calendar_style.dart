@@ -2,7 +2,7 @@
 library;
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart';
+import 'package:flutter/widgets.dart';
 import 'package:page_turn_animation/page_turn_animation.dart';
 
 /// Style configuration for [FlipCalendar].
@@ -60,14 +60,9 @@ class CalendarStyle {
     // Animation
     this.animationDuration = const Duration(milliseconds: 650),
     this.animationCurve = Curves.decelerate,
-    this.dragCurve = Curves.linear,
     this.pageTurnStyle = const PageTurnStyle(),
     // Gestures
-    this.flickDistanceThreshold = 0.05,
-    this.flickMaxDuration = const Duration(milliseconds: 500),
-    this.dragBoxFraction = 0.7,
-    this.dragProgressThreshold = 0.3,
-    this.nearEdgeMaxSpeedUp = 2,
+    this.pageTurnDrag = defaultPageTurnDrag,
     this.restrictedNextTurn = 0.15,
     this.restrictedPreviousTurn = 0.03,
   });
@@ -80,17 +75,16 @@ class CalendarStyle {
 
   // -- Padding --
 
-  /// Padding inside the calendar background, around the grid content.
-  /// Included in animation image captures so the page-turn effect
-  /// shows the padded area as part of the "page". Every side must be finite
-  /// and not negative.
+  /// Padding inside the calendar background, around the grid content. It is
+  /// part of the page, and turns with it. Every side must be finite and not
+  /// negative.
   final EdgeInsets padding;
 
   // -- Border Radius --
 
-  /// Border radius for the calendar's outer edges.
-  /// Applied as a clip so content (including captured animation images)
-  /// respects the rounding. Every radius must be finite and not negative.
+  /// Border radius for the corners of each month's page, applied as a clip,
+  /// so a turning page has the same corners. Every radius must be finite and
+  /// not negative.
   final BorderRadius borderRadius;
 
   // -- Grid --
@@ -151,81 +145,57 @@ class CalendarStyle {
 
   // -- Animation --
 
-  /// A programmatic navigation reads this duration when it starts and divides
-  /// it equally among its page turns, rounded down to microseconds. A swipe
-  /// reads it when it starts and uses it for its release animation. Updating
-  /// it during either operation affects the next operation. Controller animation
-  /// settings are recorded when a request is accepted or a swipe starts. Other
-  /// widget styling is read by the rendering and animation paths. Must not be
-  /// negative.
+  /// How long a page turn that runs on its own takes. A navigation reads it
+  /// when it starts and divides it equally among its turns, rounded down to
+  /// microseconds; a swipe reads it when it starts, and a page let go
+  /// part-way takes its share of it. With the controller's animations off, or
+  /// where less motion is asked for (`MediaQuery.disableAnimations`), turns
+  /// end at once. Must not be negative.
   final Duration animationDuration;
 
   /// Easing curve for the part of a page turn that runs by itself: each turn
-  /// of a navigation, and a swipe's turn after release, from where the
-  /// release leaves the page. While a swipe is dragged, the drag sets the
-  /// turn: a next-month swipe gripped on the page holds the page where it is
-  /// gripped, and any other swipe turns through the drag box ([dragCurve]).
+  /// of a navigation, and a swipe's turn once let go, from where the release
+  /// leaves the page. While a swipe is dragged, the drag sets the turn
+  /// ([pageTurnDrag]).
   final Curve animationCurve;
 
-  /// Maps the progress of a swipe that turns through the drag box, how far
-  /// the finger has moved through the box, to how far the page is turned
-  /// while the finger is down: a previous-month swipe, and a next-month swipe
-  /// gripped at or past the bound edge. The default turns the page in step
-  /// with the drag; a curve such as [Curves.decelerate] turns it ahead. A
-  /// next-month swipe gripped on the page holds the page where it is gripped
-  /// and takes no curve. Does not affect when a released swipe completes.
-  final Curve dragCurve;
-
-  /// Style for the page-turn effect (from `page_turn_animation` package).
+  /// Style for the page-turn effect: a [PageTurnStyle], which
+  /// `page_turn_animation` documents and checks as the calendar builds.
   final PageTurnStyle pageTurnStyle;
 
   // -- Gestures --
 
-  /// With [flickMaxDuration], sets the flick speed: this fraction of the
-  /// calendar's size along the swipe axis per [flickMaxDuration]. A release
-  /// faster than that speed, that passes Flutter's minimum fling distance
-  /// for the pointer device, is a flick: in the swipe's direction it completes
-  /// the swipe whatever its progress, and against it it does not. Must be
-  /// finite and greater than 0.
-  final double flickDistanceThreshold;
+  /// How a swipe turns the page: a [PageTurnDrag], whose settings
+  /// `page_turn_animation` documents and checks as the calendar builds. A
+  /// swipe toward the bound edge goes to the next month, and one away from
+  /// it to the previous.
+  ///
+  /// Defaults to [defaultPageTurnDrag]. To change some settings, start from
+  /// it, as in `CalendarStyle.defaultPageTurnDrag.copyWith(freeEdgeGrip: 0.3)`:
+  /// a [PageTurnDrag] made from scratch leans the page further.
+  final PageTurnDrag pageTurnDrag;
 
-  /// With [flickDistanceThreshold], sets the flick speed. Must be greater
-  /// than zero.
-  final Duration flickMaxDuration;
-
-  /// The fraction of the calendar's size along the swipe axis that a swipe
-  /// turning through the drag box (see [dragCurve]) covers to turn the page
-  /// all the way. Must be finite and greater than 0.
-  final double dragBoxFraction;
-
-  /// How far a released swipe that is not a flick must have come to
-  /// complete: this share of the way the finger takes to bring the paper it
-  /// holds to the bound edge for a swipe that holds the page (from its grip,
-  /// unless gripped nearer the edge than the page turn can hold: see
-  /// [nearEdgeMaxSpeedUp]), and this share of the drag box for one that turns
-  /// through it (see [dragCurve]). Must be greater than 0 and at most 1.
-  final double dragProgressThreshold;
-
-  /// How many times the finger's speed a swipe toward the next month moves
-  /// the page at most when gripped nearer the bound edge than the page turn
-  /// can hold, a tenth of the page. Such a swipe holds the nearest paper the
-  /// page turn can hold, moving it faster than the finger, as much faster as
-  /// brings it to the bound edge with the finger, but no more than this. Must
-  /// be at least 1; [double.infinity] removes the limit.
-  final double nearEdgeMaxSpeedUp;
-
-  /// How far a swipe toward the next month that cannot land turns the page
-  /// before it stops, as a share of the turn; the page turns back on release.
-  /// 0 keeps the page flat. Must be at least 0 and at most 1.
+  /// How far a swipe toward a next month that cannot land, one outside the
+  /// bounds, turns the page before it stops, as a share of the turn; the page
+  /// turns back on release. With 0 the calendar does not take such a swipe:
+  /// the page stays flat, the drag is left to the widgets around the
+  /// calendar, and `FlipCalendar.onNavigationRestricted` is not called. Must
+  /// be at least 0 and less than 1.
   final double restrictedNextTurn;
 
-  /// How far a swipe toward the previous month that cannot land turns the
-  /// page before it stops, as a share of the turn; the page turns back on
-  /// release. That turn shows the earlier page past the bound edge from its
-  /// start. 0 keeps the page flat. Must be at least 0 and at most 1.
+  /// How far a swipe toward a previous month that cannot land turns the page
+  /// before it stops, as [restrictedNextTurn] does toward the next month.
+  /// One month at a time, that turn brings the earlier page in from past the
+  /// bound edge. Must be at least 0 and less than 1.
   final double restrictedPreviousTurn;
 
   // -- Defaults --
+
+  /// The default [pageTurnDrag]: `page_turn_animation`'s, with a held page
+  /// leaning at most 30° toward a pull at a slant.
+  static const PageTurnDrag defaultPageTurnDrag = PageTurnDrag(
+    maxLeanAngle: 30,
+  );
 
   /// Default weekday names starting from Sunday.
   static const List<String> defaultWeekdayNames = [
@@ -259,13 +229,8 @@ class CalendarStyle {
     Color? disabledDateBackground,
     Duration? animationDuration,
     Curve? animationCurve,
-    Curve? dragCurve,
     PageTurnStyle? pageTurnStyle,
-    double? flickDistanceThreshold,
-    Duration? flickMaxDuration,
-    double? dragBoxFraction,
-    double? dragProgressThreshold,
-    double? nearEdgeMaxSpeedUp,
+    PageTurnDrag? pageTurnDrag,
     double? restrictedNextTurn,
     double? restrictedPreviousTurn,
   }) {
@@ -292,15 +257,8 @@ class CalendarStyle {
           disabledDateBackground ?? this.disabledDateBackground,
       animationDuration: animationDuration ?? this.animationDuration,
       animationCurve: animationCurve ?? this.animationCurve,
-      dragCurve: dragCurve ?? this.dragCurve,
       pageTurnStyle: pageTurnStyle ?? this.pageTurnStyle,
-      flickDistanceThreshold:
-          flickDistanceThreshold ?? this.flickDistanceThreshold,
-      flickMaxDuration: flickMaxDuration ?? this.flickMaxDuration,
-      dragBoxFraction: dragBoxFraction ?? this.dragBoxFraction,
-      dragProgressThreshold:
-          dragProgressThreshold ?? this.dragProgressThreshold,
-      nearEdgeMaxSpeedUp: nearEdgeMaxSpeedUp ?? this.nearEdgeMaxSpeedUp,
+      pageTurnDrag: pageTurnDrag ?? this.pageTurnDrag,
       restrictedNextTurn: restrictedNextTurn ?? this.restrictedNextTurn,
       restrictedPreviousTurn:
           restrictedPreviousTurn ?? this.restrictedPreviousTurn,
@@ -330,13 +288,8 @@ class CalendarStyle {
         other.disabledDateBackground == disabledDateBackground &&
         other.animationDuration == animationDuration &&
         other.animationCurve == animationCurve &&
-        other.dragCurve == dragCurve &&
         other.pageTurnStyle == pageTurnStyle &&
-        other.flickDistanceThreshold == flickDistanceThreshold &&
-        other.flickMaxDuration == flickMaxDuration &&
-        other.dragBoxFraction == dragBoxFraction &&
-        other.dragProgressThreshold == dragProgressThreshold &&
-        other.nearEdgeMaxSpeedUp == nearEdgeMaxSpeedUp &&
+        other.pageTurnDrag == pageTurnDrag &&
         other.restrictedNextTurn == restrictedNextTurn &&
         other.restrictedPreviousTurn == restrictedPreviousTurn;
   }
@@ -361,13 +314,8 @@ class CalendarStyle {
     disabledDateBackground,
     animationDuration,
     animationCurve,
-    dragCurve,
     pageTurnStyle,
-    flickDistanceThreshold,
-    flickMaxDuration,
-    dragBoxFraction,
-    dragProgressThreshold,
-    nearEdgeMaxSpeedUp,
+    pageTurnDrag,
     restrictedNextTurn,
     restrictedPreviousTurn,
   ]);
