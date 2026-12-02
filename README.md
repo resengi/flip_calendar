@@ -67,7 +67,7 @@ Add the package to your `pubspec.yaml`:
 
 ```yaml
 dependencies:
-  flip_calendar: ^0.3.0
+  flip_calendar: ^0.4.0
 ```
 
 Then run:
