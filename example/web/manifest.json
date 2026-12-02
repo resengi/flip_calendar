@@ -1,0 +1,13 @@
+{
+  "name": "flip_calendar demo",
+  "short_name": "Flip calendar",
+  "description": "Interactive demo of flip_calendar: a month calendar whose pages turn like paper.",
+  "start_url": ".",
+  "display": "standalone",
+  "background_color": "#F5EFE0",
+  "theme_color": "#F5EFE0",
+  "icons": [
+    { "src": "icons/favicon.svg", "sizes": "any", "type": "image/svg+xml" },
+    { "src": "icons/apple-touch-icon.png", "sizes": "180x180", "type": "image/png" }
+  ]
+}

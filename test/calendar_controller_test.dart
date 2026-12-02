@@ -6,6 +6,8 @@ import 'package:flutter/scheduler.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'test_support.dart';
+
 import 'error_matchers.dart';
 
 void main() {
@@ -30,6 +32,8 @@ void main() {
       int maxAnimatedMonthJump = 6,
       MultiMonthAnimationMode multiMonthAnimationMode =
           MultiMonthAnimationMode.sequential,
+      bool hasCover = false,
+      bool startOnCover = false,
     }) {
       final controller = CalendarController(
         initialMonth: initialMonth,
@@ -39,6 +43,8 @@ void main() {
         animationsEnabled: animationsEnabled,
         maxAnimatedMonthJump: maxAnimatedMonthJump,
         multiMonthAnimationMode: multiMonthAnimationMode,
+        hasCover: hasCover,
+        startOnCover: startOnCover,
       );
       addTearDown(controller.dispose);
       return controller;
@@ -1258,6 +1264,302 @@ void main() {
 
         expect(controller.isNavigating, isFalse);
         expect(controller.currentMonth, equals(june));
+      });
+    });
+
+    group('cover', () {
+      final january = DateTime(2024, 1, 1);
+      final february = DateTime(2024, 2, 1);
+      final march = DateTime(2024, 3, 1);
+      final april = DateTime(2024, 4, 1);
+
+      test('a controller has no cover unless it is given one', () {
+        final controller = createController(initialMonth: june);
+
+        expect(controller.hasCover, isFalse);
+        expect(controller.isOnCover, isFalse);
+        expect(controller.goToCover, throwsStateError);
+      });
+
+      test('a controller that starts on its cover is on its first month, '
+          'whatever today is', () {
+        // The clock is in 2026, outside the bounds.
+        final controller = wallCalendar(clock: clock, startOnCover: true);
+
+        expect(controller.hasCover, isTrue);
+        expect(controller.isOnCover, isTrue);
+        expect(controller.currentMonth, equals(january));
+      });
+
+      test('starting on a cover needs a cover and no initial month', () {
+        expect(
+          () => CalendarController(clock: clock, startOnCover: true),
+          throwsA(
+            argumentErrorWith(
+              'startOnCover',
+              'Needs a controller with hasCover',
+              true,
+            ),
+          ),
+        );
+        expect(
+          () => CalendarController(
+            clock: clock,
+            initialMonth: june,
+            hasCover: true,
+            startOnCover: true,
+          ),
+          throwsA(
+            argumentErrorWith(
+              'initialMonth',
+              'Must be null for a controller that starts on its cover',
+              june,
+            ),
+          ),
+        );
+      });
+
+      test('a request from the cover opens it and turns to its month', () {
+        for (final (request, landing) in [
+          ((CalendarController c) => c.nextMonth(), january),
+          ((CalendarController c) => c.goToMonth(january), january),
+          ((CalendarController c) => c.goToMonth(march), march),
+          ((CalendarController c) => c.goToYearMonth(2024, 6), june),
+        ]) {
+          final controller = wallCalendar(clock: clock, startOnCover: true);
+          var notifications = 0;
+          controller.addListener(() => notifications++);
+
+          request(controller);
+
+          expect(controller.isOnCover, isFalse);
+          expect(controller.currentMonth, equals(landing));
+          expect(notifications, equals(1));
+        }
+      });
+
+      test('from the cover, a request before the first month, or for the '
+          'previous month, does nothing', () {
+        final controller = wallCalendar(clock: clock, startOnCover: true);
+        var notifications = 0;
+        controller.addListener(() => notifications++);
+
+        controller.goToMonth(DateTime(2023, 6));
+        controller.previousMonth();
+        controller.goToCover();
+
+        expect(controller.isOnCover, isTrue);
+        expect(notifications, equals(0));
+      });
+
+      test('previousMonth on the first month turns back to the cover, and on '
+          'a later month to the month before', () {
+        final controller = wallCalendar(clock: clock, initialMonth: february);
+
+        controller.previousMonth();
+        expect(controller.isOnCover, isFalse);
+        expect(controller.currentMonth, equals(january));
+
+        controller.previousMonth();
+        expect(controller.isOnCover, isTrue);
+        expect(controller.currentMonth, equals(january));
+      });
+
+      test('without a cover, previousMonth on the first month does '
+          'nothing', () {
+        final controller = createController(
+          initialMonth: january,
+          minDate: DateConstraint.fixed(DateTime(2024, 1, 1)),
+        );
+
+        controller.previousMonth();
+
+        expect(controller.isOnCover, isFalse);
+        expect(controller.currentMonth, equals(january));
+      });
+
+      test('goToCover turns back from any month, and notifies once', () {
+        final controller = wallCalendar(clock: clock, initialMonth: june);
+        var notifications = 0;
+        controller.addListener(() => notifications++);
+
+        controller.goToCover();
+
+        expect(controller.isOnCover, isTrue);
+        expect(controller.currentMonth, equals(january));
+        expect(notifications, equals(1));
+      });
+
+      test("a calendar's pages run through the cover, which counts as one "
+          'turn', () {
+        final calendar = _TestCalendar();
+
+        final closing = wallCalendar(clock: clock, initialMonth: march)
+          ..calendarJoined(calendar)
+          ..goToCover();
+        expect(closing.calendarPages, equals([march, february, january, null]));
+
+        final opening = wallCalendar(clock: clock, startOnCover: true)
+          ..calendarJoined(calendar)
+          ..goToMonth(march);
+        expect(opening.calendarPages, equals([null, january, february, march]));
+        // The cover is not a month: the months the opening shows.
+        expect(
+          wallCalendar(clock: clock, startOnCover: true).monthsOnWayTo(march),
+          equals([january, february, march]),
+        );
+
+        final direct =
+            wallCalendar(
+                clock: clock,
+                initialMonth: march,
+                multiMonthAnimationMode: MultiMonthAnimationMode.directJump,
+              )
+              ..calendarJoined(calendar)
+              ..goToCover();
+        expect(direct.calendarPages, equals([march, null]));
+
+        final still =
+            wallCalendar(
+                clock: clock,
+                initialMonth: march,
+                animationsEnabled: false,
+              )
+              ..calendarJoined(calendar)
+              ..goToCover();
+        expect(still.calendarPages, equals([null]));
+
+        // Six turns at most: from August, the cover is eight away.
+        final far = wallCalendar(clock: clock, initialMonth: DateTime(2024, 8))
+          ..calendarJoined(calendar)
+          ..goToCover();
+        expect(far.calendarPages, equals([null]));
+      });
+
+      test('a swipe toward the cover records the pages to it, and lands on '
+          'it', () {
+        final controller = wallCalendar(clock: clock, initialMonth: january);
+        final calendar = _TestCalendar();
+        controller.calendarJoined(calendar);
+
+        controller.calendarSwipeStarted(calendar, null);
+        expect(controller.calendarPages, equals([january, null]));
+        expect(controller.isOnCover, isFalse);
+
+        controller.calendarDone(calendar, landed: true);
+        expect(controller.isOnCover, isTrue);
+        expect(controller.isNavigating, isFalse);
+
+        controller.calendarSwipeStarted(calendar, january);
+        expect(controller.calendarPages, equals([null, january]));
+        controller.calendarDone(calendar, landed: true);
+        expect(controller.isOnCover, isFalse);
+        expect(controller.currentMonth, equals(january));
+      });
+
+      test('on the cover, the current month follows the lower bound', () {
+        final controller = wallCalendar(clock: clock, startOnCover: true);
+
+        controller.setBounds(DateConstraint.fixed(DateTime(2024, 3, 15)), null);
+
+        expect(controller.isOnCover, isTrue);
+        expect(controller.currentMonth, equals(march));
+        expect(controller.monthsOnWayTo(DateTime(2024, 4)), [march, april]);
+      });
+
+      test('setBounds leaves the controller on a month the bounds leave '
+          'behind, raised or lowered', () {
+        final controller = wallCalendar(clock: clock, initialMonth: february);
+        var notifications = 0;
+        controller.addListener(() => notifications++);
+
+        controller.setBounds(DateConstraint.fixed(DateTime(2024, 4, 1)), null);
+        expect(notifications, equals(1));
+        expect(controller.isOnCover, isFalse);
+        expect(controller.currentMonth, equals(february));
+
+        controller.setBounds(DateConstraint.fixed(DateTime(2024, 1, 1)), null);
+        expect(notifications, equals(2));
+        expect(controller.isOnCover, isFalse);
+        expect(controller.currentMonth, equals(february));
+      });
+
+      test('from a month the bounds leave behind, previousMonth turns to the '
+          'cover, and nextMonth to the first allowed month', () {
+        final closing = wallCalendar(clock: clock, initialMonth: february)
+          ..setBounds(DateConstraint.fixed(DateTime(2024, 4, 1)), null)
+          ..previousMonth();
+        expect(closing.isOnCover, isTrue);
+        expect(closing.currentMonth, equals(april));
+
+        final opening = wallCalendar(clock: clock, initialMonth: february)
+          ..setBounds(DateConstraint.fixed(DateTime(2024, 4, 1)), null)
+          ..nextMonth();
+        expect(opening.isOnCover, isFalse);
+        expect(opening.currentMonth, equals(april));
+      });
+
+      test('a month a relative lower bound moves past as the day changes '
+          'stays the current month', () {
+        clock.value = DateTime(2024, 3, 31);
+        final controller = createController(
+          initialMonth: february,
+          minDate: DateConstraint.relative(months: -1),
+          hasCover: true,
+        );
+        var notifications = 0;
+        controller.addListener(() => notifications++);
+
+        clock.value = DateTime(2024, 4, 1);
+
+        expect(notifications, equals(1));
+        expect(controller.isOnCover, isFalse);
+        expect(controller.currentMonth, equals(february));
+      });
+
+      test('while no month is allowed, no request moves, the cover '
+          'included', () {
+        clock.value = DateTime(2024, 3, 31);
+        final onMonth = createController(
+          initialMonth: march,
+          minDate: DateConstraint.today(),
+          maxDate: DateConstraint.fixed(DateTime(2024, 3, 31)),
+          hasCover: true,
+        );
+        final onCover = createController(
+          minDate: DateConstraint.today(),
+          maxDate: DateConstraint.fixed(DateTime(2024, 3, 31)),
+          hasCover: true,
+          startOnCover: true,
+        );
+        var notifications = 0;
+        onMonth.addListener(() => notifications++);
+        onCover.addListener(() => notifications++);
+
+        // The lower bound passes the upper one.
+        clock.value = DateTime(2024, 4, 1);
+        expect(notifications, equals(2));
+
+        onMonth
+          ..previousMonth()
+          ..goToCover()
+          ..nextMonth()
+          ..goToMonth(DateTime(2024, 5));
+        onCover
+          ..nextMonth()
+          ..goToMonth(DateTime(2024, 4));
+
+        expect(notifications, equals(2));
+        expect(onMonth.isOnCover, isFalse);
+        expect(onMonth.currentMonth, equals(march));
+        expect(onCover.isOnCover, isTrue);
+      });
+
+      test('with no lower bound, the cover comes before the first month a '
+          'calendar can show', () {
+        final controller = createController(hasCover: true, startOnCover: true);
+
+        expect(controller.currentMonth, equals(DateTime(-271821, 5)));
       });
     });
 

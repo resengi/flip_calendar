@@ -82,9 +82,7 @@ void main() {
 
   for (final busy in [false, true]) {
     test('far-year requests preserve controller state while busy=$busy', () {
-      final controller = CalendarController(
-        initialMonth: DateTime(2024, 6),
-      );
+      final controller = CalendarController(initialMonth: DateTime(2024, 6));
       final calendar = _Calendar();
       addTearDown(controller.dispose);
       if (busy) {
@@ -150,11 +148,16 @@ void main() {
     ]) {
       expect(
         () => constraint.resolve(today),
-        throwsA(isA<ArgumentError>()
-            .having((error) => error.name, 'name', 'constraint')
-            .having((error) => error.invalidValue, 'invalidValue', constraint)
-            .having((error) => error.message, 'message',
-                'Resolves outside the dates DateTime supports')),
+        throwsA(
+          isA<ArgumentError>()
+              .having((error) => error.name, 'name', 'constraint')
+              .having((error) => error.invalidValue, 'invalidValue', constraint)
+              .having(
+                (error) => error.message,
+                'message',
+                'Resolves outside the dates DateTime supports',
+              ),
+        ),
       );
     }
   });

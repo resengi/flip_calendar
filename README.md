@@ -8,10 +8,10 @@ A customizable Flutter month calendar widget with realistic page-turn animations
 
 <table>
   <tr>
-    <td><img src="https://raw.githubusercontent.com/resengi/flip_calendar/main/assets/top_edge_example.webp" width="200" alt="Top edge demo"></td>
-    <td><img src="https://raw.githubusercontent.com/resengi/flip_calendar/main/assets/bottom_edge_example.webp" width="200" alt="Bottom edge demo"></td>
-    <td><img src="https://raw.githubusercontent.com/resengi/flip_calendar/main/assets/left_edge_example.webp" width="200" alt="Left edge demo"></td>
-    <td><img src="https://raw.githubusercontent.com/resengi/flip_calendar/main/assets/right_edge_example.webp" width="200" alt="Right edge demo"></td>
+    <td><img src="https://raw.githubusercontent.com/resengi/flip_calendar/main/assets/top_edge.webp" width="200" alt="Bound at the top: the previous-month arrow turns the page back, then a swipe up turns it on again"></td>
+    <td><img src="https://raw.githubusercontent.com/resengi/flip_calendar/main/assets/bottom_edge.webp" width="200" alt="Bound at the bottom: the previous-month arrow turns the page back, then a swipe down turns it on again"></td>
+    <td><img src="https://raw.githubusercontent.com/resengi/flip_calendar/main/assets/left_edge.webp" width="200" alt="Bound at the left: the previous-month arrow turns the page back, then a swipe left turns it on again"></td>
+    <td><img src="https://raw.githubusercontent.com/resengi/flip_calendar/main/assets/right_edge.webp" width="200" alt="Bound at the right: the previous-month arrow turns the page back, then a swipe right turns it on again"></td>
   </tr>
   <tr>
     <td align="center">Top</td>
@@ -21,10 +21,31 @@ A customizable Flutter month calendar widget with realistic page-turn animations
   </tr>
 </table>
 
+<table>
+  <tr>
+    <td><img src="https://raw.githubusercontent.com/resengi/flip_calendar/main/assets/swiping.webp" width="200" alt="A page held near its middle leans toward the pull and follows the finger back and forth, then lands on the next month; a swipe past the last allowed month lifts the page a little and turns back"></td>
+    <td><img src="https://raw.githubusercontent.com/resengi/flip_calendar/main/assets/cover.webp" width="200" alt="The wall calendar: the cover swiped up over the spine onto January, then the picture above January swiped back down, closing it"></td>
+    <td><img src="https://raw.githubusercontent.com/resengi/flip_calendar/main/assets/months.webp" width="200" alt="The wall calendar: January swiped up to February, the next-month arrow to March, then the picture swiped back down to February"></td>
+  </tr>
+  <tr>
+    <td align="center">Swiping</td>
+    <td align="center">The cover</td>
+    <td align="center">The months</td>
+  </tr>
+</table>
+
+**[Try the live demo](https://www.resengi.io/flip_calendar/)** to turn the pages yourself, in your browser.
+
 ## Features
 
-- Realistic 3D page curl effect when navigating between months
-- Swipe gesture navigation with flick detection; a swipe to the next month holds the page where the finger grips it
+- Realistic 3D page curl effect when navigating between months, from `page_turn_animation`'s `PageTurnView`
+- Swipe gesture navigation with flick detection: a swipe holds the paper where the finger grips it and leans the page toward a pull at a slant; optionally, a swipe gripped near the free edge holds the free edge (`freeEdgeGrip`)
+- Every month is a sheet with a back: plain paper, or content of your own
+- One month at a time, or an open book where each month faces the back of the month before, like a wall calendar's picture
+- A cover before the first month, opened and closed by a swipe or from code
+- Callbacks as each page turn starts and ends, with what started it
+- Neighbouring months kept built, out of sight, so a turn starts with their content ready
+- Screen reader scroll actions turn the months, and less motion is respected
 - Fully customizable day cell rendering via builder
 - Programmatic navigation with `CalendarController`, with a busy signal and futures to wait on
 - Date constraints (min/max): fixed dates, or dates relative to today
@@ -33,7 +54,6 @@ A customizable Flutter month calendar widget with realistic page-turn animations
 - Configurable bound edge (top, bottom, left, right)
 - Sequential or direct-jump multi-month animation modes
 - Built-in light and dark theme presets
-- A colour or a per-month image on the back of a turning page
 - A callback for swipes that cannot navigate, for haptics or other feedback
 - Works with any first day of week (Monday, Sunday, etc.)
 
@@ -56,13 +76,13 @@ Then run:
 flutter pub get
 ```
 
-`flip_calendar` exports `PageTurnEdge` and `PageTurnStyle` from `page_turn_animation`, so `package:flip_calendar/flip_calendar.dart` is the only import you need.
+`flip_calendar` exports `PageTurnEdge`, `PageTurnLayout`, `PageTurnBackTurn`, `PageTurnStyle`, `PageTurnDrag` and `PageTurnCause` from `page_turn_animation`, so `package:flip_calendar/flip_calendar.dart` is the only import you need.
 
 ## Quick Start
 
 ```dart
 import 'package:flip_calendar/flip_calendar.dart';
-import 'package:flutter/material.dart';
+import 'package:flutter/widgets.dart';
 
 class MyCalendar extends StatefulWidget {
   const MyCalendar({super.key});
@@ -92,7 +112,9 @@ class _MyCalendarState extends State<MyCalendar> {
           child: Text(
             data.date.day.toString(),
             style: TextStyle(
-              color: data.isCurrentMonth ? Colors.black : Colors.grey[400],
+              color: data.isCurrentMonth
+                  ? const Color(0xFF000000)
+                  : const Color(0xFFBDBDBD),
               fontWeight: data.isToday ? FontWeight.bold : FontWeight.normal,
             ),
           ),
@@ -152,17 +174,21 @@ await controller.whenAtRest();
 
 **Disposing.** After `dispose()`, `whenAtRest()` and `whenShown()` complete at once, and so do the calls already waiting on them: check that your widget is still mounted before you use the controller after an `await`. A call that notifies listeners after `dispose()` raises `ChangeNotifier`'s debug assertion.
 
+**A cover.** A controller made with `hasCover: true` has a cover before its months, and `startOnCover: true` starts it on the cover. See [A Cover](#a-cover).
+
 ### Several Calendars on One Controller
 
-Any number of calendars can use one controller, and a calendar can switch to another controller at any time; it then moves to the new controller's month at once. Every calendar plays each navigation, and `isNavigating` stays on until all of them have shown the result. A calendar that is removed stops counting. When one calendar is swiped to a new month, the others turn to it after the swipe's page turn. Calendars on one controller share its animation settings, but can differ in style, `boundEdge` and `gesturesEnabled`.
+Any number of calendars can use one controller, and a calendar can switch to another controller at any time; it then moves to the new controller's month at once. Every calendar plays each navigation, and `isNavigating` stays on until all of them have shown the result. A calendar that is removed stops counting. When one calendar is swiped to a new month, the others turn to it after the swipe's page turn. Calendars on one controller share its animation settings, but can differ in style, `boundEdge`, `layout` and `gesturesEnabled`.
 
 ### Day Builder
 
-A month's day cells retain their state while that page remains part of a turn, subject to Flutter's ordinary widget type and key rules. A discarded page is disposed; returning to that month builds a fresh page. During an animated turn both month pages are mounted, including the page kept offstage. Dates shared by their grids can therefore be built twice.
+A month's page is built while it is shown, while a turn shows it, and while it is within `preloadMonths` (1 by default) of the month shown, out of sight: so the months next to the one shown are built ahead of a turn to them. Its day cells keep their state for as long as it stays built, subject to Flutter's ordinary widget type and key rules; a month that is no longer needed is disposed, and returning to it builds a fresh page. Out of sight, a page's animations are paused and it takes no touches or focus. Dates shared by neighbouring grids are built more than once.
 
-To avoid attaching the same `GlobalKey` on both pages, attach it only to the cell whose `data.isCurrentMonth` is true. This also applies to a key on the selected cell used to anchor a popup: `data.isSelected` alone does not identify one page. Keys must still be unique throughout the widget tree, including across separate calendars.
+To avoid attaching the same `GlobalKey` on two pages, attach it only to the cell whose `data.isCurrentMonth` is true. This also applies to a key on the selected cell used to anchor a popup: `data.isSelected` alone does not identify one page. Keys must still be unique throughout the widget tree, including across separate calendars.
 
-The turning page is a still image. A forward turn captures the outgoing page as it is on screen when the turn starts. A backward turn captures the incoming page one frame after it is first built. The image does not reflect later updates. The underneath page can update during a forward turn; the incoming page in a backward turn becomes visible as a live page when the turn ends. To include asynchronous data in the turning image, load the months returned by `monthsOnWayTo` before navigating.
+The turning page is drawn from a picture of it, taken when the turn is first drawn, so later updates to the page do not show on it until the turn ends. A month within `preloadMonths` is pictured with the content it has by then; with `preloadMonths: 0` a month is built only when shown or turned to, and is pictured as it first paints. To include asynchronous data in the turning page, load the months returned by `monthsOnWayTo` before navigating.
+
+A screen reader reads each weekday and day of the month shown on its own.
 
 ```dart
 return MyDayCell(
@@ -232,8 +258,8 @@ controller.setBounds(null, null);
 - `fixed` keeps only the date's calendar day.
 - Both bounds are inclusive. Days outside them are disabled. An accepted navigation chooses a destination with an allowed day at acceptance; a sequential animation can display disabled intermediate months.
 - `setBounds` replaces both bounds and notifies only if a bound changed. Constraints compare by their rule: `DateConstraint.today()` equals `DateConstraint.relative()`, but `relative(years: 1)` does not equal `relative(months: 12)`.
-- A month that loses its allowed days while it is shown (because the bounds or today changed) stays shown, with its days disabled.
-- Bounds that cross later, as today moves, are not an error: no month is allowed, and every request moves nothing.
+- A month that loses its allowed days while it is shown (because the bounds or today changed) stays shown, with its days disabled. The bounds and today never move the controller.
+- Bounds that cross later, as today moves, are not an error: no month is allowed, and every request moves nothing, `goToCover()` included.
 
 To ask about the range, use `isDateAllowed(date)`, `canGoTo(month)` (the month supports a complete grid and has an allowed day), `firstAllowedMonth` and `lastAllowedMonth`.
 
@@ -257,7 +283,7 @@ final controller = CalendarController(clock: clock);
 
 ### Calendars That Aren't on Screen
 
-A calendar is on screen when it is painted with its animations running. A request that finds a calendar not on screen (on a hidden tab, under another route, or with its animations paused by a `TickerMode`) changes its month at once, without a page turn; when it is shown again, it is already on the new month. A page turn whose animations pause partway waits, with `isNavigating` still on, and finishes once they resume.
+A calendar is on screen when it is painted with its animations running. A request that finds a calendar not on screen (on a hidden tab, under another route, or with its animations paused by a `TickerMode`), or with no size, changes its month at once, without a page turn; when it is shown again, it is already on the new month. A page turn whose animations pause partway waits, with `isNavigating` still on, and finishes once they resume.
 
 To have a calendar that may be hidden turn its pages once it is shown, for example after a notification tap switches to its tab, wait for `whenShown()` before asking which months it will show and navigating:
 
@@ -274,7 +300,7 @@ await controller.whenAtRest();
 
 ### Choosing the Bound Edge
 
-The `boundEdge` parameter controls which edge the page curls over, and determines whether swipe gestures are vertical or horizontal. A swipe toward the bound edge goes to the next month, and a swipe away from it to the previous month:
+The `boundEdge` parameter controls which edge the page curls over, and determines whether swipe gestures are vertical or horizontal. A swipe toward the bound edge goes to the next month, and a swipe away from it to the previous month. The first row of clips at the top shows each edge, turned by the previous-month arrow and by a swipe:
 
 ```dart
 // Top-bound (default): swipe up/down to navigate
@@ -299,18 +325,143 @@ FlipCalendar(
 | `left` | Horizontal | Swipe left | Left-to-right book, standard Western reading |
 | `right` | Horizontal | Swipe right | Right-to-left book, manga |
 
+In the [example app](example/lib/main.dart), the switch under the calendar sets its bound edge.
+
+Changing `boundEdge` or `layout` while a page turns ends the turn at once: a swipe without moving, and a navigation on the controller's month.
+
 ### Swipes
 
-- A swipe follows the finger that started it; other fingers are ignored until it lifts. Its direction is the net movement along the swipe axis when the drag threshold is crossed.
-- A swipe to the next month holds the page where it is gripped, the point where the drag was accepted: the page turns as `page_turn_animation`'s `PageTurnDragProgress` gives for the finger's travel, so the paper under the finger follows it until it reaches the bound edge. While the page lies flat, moving the finger back over it moves the grip with it. Past the free edge the page lies flat until the finger is back over it, and past the end of the turn it stays turned until the finger comes back. A grip nearer the bound edge than a tenth of the page, closer than the page turn can hold, holds the nearest paper it can, moving faster than the finger, as much faster as brings it to the bound edge with the finger, but at most `nearEdgeMaxSpeedUp` times as fast (2 by default).
-- A swipe to the previous month, and a swipe to the next month gripped at or past the bound edge, turns the page through a drag box: the distance moved along the axis since the drag was accepted, over `dragBoxFraction` of the calendar's size along the axis, mapped through `dragCurve`. Travel past either end of that box is discarded, so the page follows a reversal at once; back past the start it rests flat.
-- A swipe never turns the other way.
-- On release, a flick in the swipe's direction completes it and a flick against it does not. Without a flick, a swipe that holds the page completes once the finger has come `dragProgressThreshold` of the way it takes to bring the paper it holds to the bound edge (from the grip, unless gripped nearer than a tenth of the page), and a swipe through the drag box once it has come that share of the box. A flick is a release faster than `flickDistanceThreshold` of the calendar's size along the axis per `flickMaxDuration`, that passes Flutter's minimum fling distance for the pointer device.
-- A swipe that does not complete turns the page back, and the month does not change. A cancelled pointer, the calendar collapsing to no size, a change of `boundEdge`, turning `gesturesEnabled` off, or an input that fails its check (see [Validation](#validation)) ends a swipe the same way.
-- A swipe toward a month outside the bounds, with no allowed month beyond it in that direction, cannot land: it turns the page as a swipe that lands would, but no more than `restrictedNextTurn` of the turn toward the next month (15% by default) and `restrictedPreviousTurn` toward the previous (3%), and the page turns back on release. `onNavigationRestricted` is called once when the swipe starts. With animations off, the page does not move, and `onNavigationRestricted` is still called.
-- A swipe out of a month that is outside the bounds, toward the allowed range, turns straight to the nearest allowed month in one page turn.
+A swipe is `page_turn_animation`'s drag, set by `CalendarStyle.pageTurnDrag`, a `PageTurnDrag`. The Swiping clip at the top shows a held page leaning toward the pull and following the finger, and a swipe past the last allowed month turning back:
+
+- A swipe goes the way [Choosing the Bound Edge](#choosing-the-bound-edge) describes. A swipe across the axis goes to the next month, where no widget that scrolls that way claims it first. A swipe follows the finger that started it; other fingers go to the widgets around the calendar.
+- How the page follows the finger, how far it leans toward a pull at a slant, where it holds the free edge, and whether it turns on or falls back when let go are `PageTurnDrag`'s settings: see [its documentation](https://pub.dev/documentation/page_turn_animation/latest/page_turn_animation/PageTurnDrag-class.html). A swipe that does not turn on falls back, and the month does not change. A cancelled pointer, the calendar collapsing to no size, a change of `boundEdge` or `layout`, or turning `gesturesEnabled` off ends a swipe the same way.
+- A swipe turns one month. A swipe toward a month outside the bounds cannot land: it turns the page no further than `restrictedNextTurn` of the turn toward the next month (15% by default) and `restrictedPreviousTurn` toward the previous (3%), and falls back on release, however far or fast it is pulled; `onNavigationRestricted` is called once when it starts. A swipe back to a cover is restricted the same way while no month is allowed. With a restricted turn of 0, the calendar does not take such a swipe at all: it is left to the widgets around the calendar, and `onNavigationRestricted` is not called. To move further than the next month, as from a month the bounds left behind, use the controller.
+- A swipe toward a month past the dates a calendar can show is not taken, and does not call `onNavigationRestricted`.
+- While a navigation is in progress, the calendar takes no swipe: a drag goes to the widgets around it, such as an enclosing `PageView`. A page gripped as it falls back starts a swipe of its own.
 - If the swipe's month becomes forbidden before the swipe lands, the calendar returns to the controller's month.
-- Swipes work with animations off: a completed swipe changes the month without a page turn.
+- Swipes work with animations off: the page follows the finger, and lands or falls back at once when let go.
+- A screen reader is offered scroll actions that turn to the next and previous months, where a swipe could land on them.
+
+```dart
+FlipCalendar(
+  controller: controller,
+  style: CalendarStyle(
+    // The calendar's drag, holding the free edge within the outer 30% of
+    // the page.
+    pageTurnDrag: CalendarStyle.defaultPageTurnDrag.copyWith(
+      freeEdgeGrip: 0.3,
+    ),
+  ),
+  dayBuilder: dayBuilder,
+)
+```
+
+The calendar's default drag, `CalendarStyle.defaultPageTurnDrag`, leans a held page at most 30°. Start from it with `copyWith`, as above, to change other settings and keep that lean: a `PageTurnDrag` made from scratch leans the page further.
+
+`onNavigationRestricted` is where feedback for a swipe that cannot land goes, such as a haptic:
+
+```dart
+FlipCalendar(
+  controller: controller,
+  onNavigationRestricted: HapticFeedback.heavyImpact,
+  dayBuilder: dayBuilder,
+)
+```
+
+(`HapticFeedback` comes from `package:flutter/services.dart`.)
+
+### Page Backs
+
+Every month is a sheet of paper, with the month's grid on its front. Its back is plain paper, in `pageTurnStyle.backgroundColor` (white by default), unless `backBuilder` builds one, given the first day of the month:
+
+```dart
+FlipCalendar(
+  controller: controller,
+  backBuilder: (context, month) => Image(
+    image: AssetImage('assets/backs/${month.month}.png'),
+    fit: BoxFit.fill,
+  ),
+  dayBuilder: dayBuilder,
+)
+```
+
+- One month at a time, a month's back is seen while its sheet turns: the month turned away from on a turn to a later month, and the month turned back to on a turn to an earlier one. A navigation that turns several months in one turn (`directJump`) turns them together, showing the back of the last.
+- A back is any widget: a picture, notes, or a button. It is a live widget while shown at rest, and pictured as the front is while its sheet turns. `precacheImage` loads an image back ahead of the first turn.
+- Return null for a month to keep its back plain.
+
+### The Book Layout
+
+`layout: PageTurnLayout.book()` lays the months out as an open book, or a wall calendar: a turned sheet lies back up across the bound edge, so each month's grid faces the back of the month before. Bound at the top, the back of last month's sheet hangs above this month's grid, as the picture does on a wall calendar; the Months clip at the top shows it:
+
+```dart
+FlipCalendar(
+  controller: controller,
+  boundEdge: PageTurnEdge.top,
+  layout: const PageTurnLayout.book(),
+  backBuilder: (context, month) => MonthPicture(month),
+  dayBuilder: dayBuilder,
+)
+```
+
+- The bound edge is the spine, through the middle of the calendar, and each side is given half of it.
+- A swipe on the month's grid turns it over the spine to the next month; a swipe on the facing back turns back to the month before. The controller turns the months as it does one at a time.
+- `PageTurnLayout.book(backTurn: PageTurnBackTurn.turnedOver)` draws a turn back from the controller as the facing page lifted and turned over, as a swipe back turns it; by default it is the forward turn played backward. A calendar's cover is a sheet of its own ([A Cover](#a-cover)): setting the layout's own `cover` throws an `ArgumentError`.
+- The layout can change on a live calendar, for instance when the screen is turned: it goes on showing the controller's month, and a turn in progress ends at once.
+
+### A Cover
+
+Like a wall calendar, a calendar can have a cover: one more sheet before its first month. Its front is what the calendar shows while closed, and its back, once the cover is turned, faces the first month in the book layout, as the picture above January does. The cover's state is the controller's, so every calendar on it and a header that listens to it agree; its two sides are the calendar's:
+
+```dart
+final controller = CalendarController(
+  minDate: DateConstraint.fixed(DateTime(2027, 1, 1)),
+  maxDate: DateConstraint.fixed(DateTime(2027, 12, 31)),
+  hasCover: true,
+  startOnCover: true,
+);
+
+FlipCalendar(
+  controller: controller,
+  layout: const PageTurnLayout.book(),
+  cover: CalendarCover(
+    front: (context) => const CoverArt(),
+    back: (context) => const JanuaryPicture(),
+  ),
+  backBuilder: (context, month) => MonthPicture(month),
+  dayBuilder: dayBuilder,
+)
+```
+
+- Without `startOnCover`, the controller starts on `initialMonth`, or today's month, which must have an allowed day: for a calendar of a year to come, start on the cover or give `initialMonth`.
+- The cover comes just before the first allowed month, the month of `minDate`. Without a lower bound, that is the first month a calendar can show, so give a cover a `minDate`. A month the bounds leave behind, before the first allowed month, stays shown with its days disabled, and the cover then comes just before it.
+- `controller.isOnCover` says whether the controller is on its cover, and listeners are notified when it changes. Only a navigation changes it. On the cover, `currentMonth` is the first allowed month, which the cover opens onto.
+- A request from the cover opens it and turns to its month: `nextMonth()` to the first allowed month, `goToMonth`, `goToToday` and `goToYearMonth` to theirs. `goToCover()` from any month, and `previousMonth()` or a swipe back from a month with no allowed month before it, turn back to the cover; a swipe forward on the cover opens it. These are navigations like any other: `isNavigating` is on while they play, and `whenAtRest()` waits for them. While no month is allowed, nothing turns to the cover.
+- `goToCover()` turns back through each month on the way for `sequential` (the cover counting as one turn, within `maxAnimatedMonthJump`), and in one turn for `directJump`.
+- In the book layout the cover's front stands alone, on the side a month's grid takes, with nothing facing it. One month at a time, it fills the calendar, and its back is seen while it turns.
+- Without `FlipCalendar.cover`, a controller's cover is plain paper on both sides. A `cover` given to a calendar whose controller has none throws an `ArgumentError`.
+
+The Cover and Months clips at the top are the [example app](example/lib/main.dart)'s wall calendar, for the current year: switch to Wall Calendar at its bottom.
+
+### Knowing When a Page Turns
+
+`onTurnStart` and `onTurnEnd` tell of each page turn: a swipe as the calendar takes it, each turn of an animated navigation, and a screen reader's turn. The start tells where the turn goes `from` and `to` and its `cause` (`PageTurnCause.drag`, `controller` or `screenReader`); the end tells the `month` shown and whether the turn `completed`. A month is its first day, and the cover is null:
+
+```dart
+FlipCalendar(
+  controller: controller,
+  onTurnStart: (details) => debugPrint(
+    'Turning from ${details.from} to ${details.to} by ${details.cause.name}',
+  ),
+  onTurnEnd: (details) {
+    if (details.completed) HapticFeedback.selectionClick();
+  },
+  dayBuilder: dayBuilder,
+)
+```
+
+- Each turn that starts ends once while the calendar lives, and its end names the month shown once the calendar has followed it. A turn falls back where a swipe is let go short of turning, or toward a month outside the bounds (after `onNavigationRestricted`), and is cut short where the bound edge or layout changes, the calendar takes another controller, or it moves with a `GlobalKey`; its end is then not `completed`, and a turn cut short is told of once the frame is done. A calendar removed while a page turns tells of no end.
+- A sequential navigation tells of each of its turns, in order; a navigation that changes the month without a page turn, as with animations off, tells of none. To follow every change of month, listen to the controller.
+- A navigation, and a swipe that lands, are reported to the controller once the frame that shows their month is done, so the controller is still busy when their last turn's `onTurnEnd` is called, and a request made there is ignored: wait for `whenAtRest()` first.
 
 ### Multi-Month Animation Modes
 
@@ -330,7 +481,7 @@ controller.multiMonthAnimationMode = MultiMonthAnimationMode.directJump;
 | `sequential` | One page turn per month moved, if the request moves at most `maxAnimatedMonthJump` months; otherwise the month changes without a page turn. With a `maxAnimatedMonthJump` of 0, even a one-month move changes without a page turn. |
 | `directJump` | One page turn from the current month to the target, whatever the distance. Ignores `maxAnimatedMonthJump`. |
 
-A programmatic navigation reads `animationDuration` when it starts and divides it equally among its page turns, rounded down to microseconds. A swipe reads it when the swipe starts and uses it for its release animation. Updating the duration during either operation affects the next operation. Controller animation settings are recorded when a request is accepted or a swipe starts. Other widget styling is read by the existing rendering and animation paths.
+A programmatic navigation reads `animationDuration` when it starts and divides it equally among its page turns, rounded down to microseconds. A swipe reads it when the swipe starts, and a page let go part-way takes its share of it. Updating the duration during either operation affects the next operation. Controller animation settings are recorded when a request is accepted or a swipe starts. Where less motion is asked for, by the device's accessibility settings or by the app through `MediaQuery.disableAnimations`, page turns end at once.
 
 ### First Day of Week
 
@@ -352,26 +503,13 @@ FlipCalendar(
 
 The weekday header row rotates to match.
 
-### Haptic Feedback
-
-The calendar calls `onNavigationRestricted` when a swipe cannot land (see [Swipes](#swipes)). You implement the feedback:
-
-```dart
-FlipCalendar(
-  controller: controller,
-  onNavigationRestricted: HapticFeedback.heavyImpact,
-  dayBuilder: dayBuilder,
-)
-```
-
-(`HapticFeedback` comes from `package:flutter/services.dart`.)
-
 ### Disabling Animation and Gestures
 
 Animations are a controller setting, and gestures a calendar setting:
 
 ```dart
-// No page turns: every navigation, swipes included, changes the month at once
+// No page turns: every navigation changes the month at once, and a swipe's
+// page lands or falls back at once when let go
 controller.animationsEnabled = false;
 
 // No swipes; programmatic navigation still works
@@ -422,26 +560,13 @@ FlipCalendar(
     pageTurnStyle: const PageTurnStyle(shadowOpacity: 0.8, curlIntensity: 1.2),
 
     // Gestures
-    flickDistanceThreshold: 0.05,
-    dragProgressThreshold: 0.3,
+    pageTurnDrag: CalendarStyle.defaultPageTurnDrag.copyWith(
+      freeEdgeGrip: 0.3,
+    ),
   ),
   dayBuilder: dayBuilder,
 )
 ```
-
-### Page Back
-
-The back of a turning page is `pageTurnStyle.backgroundColor` (white by default). `pageBack` draws an image there instead, chosen for the month whose page turns:
-
-```dart
-FlipCalendar(
-  controller: controller,
-  pageBack: (month) => AssetImage('assets/backs/${month.month}.png'),
-  dayBuilder: dayBuilder,
-)
-```
-
-It is asked for the month turned away from on a turn to a later month, and the month turned back to on a turn to an earlier one; returning null keeps the plain back. A turn draws the image if it has loaded by the time the turn starts, and the plain back otherwise: `precacheImage` loads it ahead of the first turn. If `pageBack` throws, or its image fails to load, the error is reported through `FlutterError.reportError` and the turn draws the plain back.
 
 ### Theme Presets
 
@@ -528,22 +653,17 @@ Every day cell has the same size.
 
 | Property | Type | Default | Description |
 |----------|------|---------|-------------|
-| `animationDuration` | `Duration` | `Duration(milliseconds: 650)` | Duration of a page turn. A navigation that turns several pages divides it equally among them. Not negative |
+| `animationDuration` | `Duration` | `Duration(milliseconds: 650)` | Duration of a page turn. A navigation that turns several pages divides it equally among them, and a page let go part-way takes its share. Not negative |
 | `animationCurve` | `Curve` | `Curves.decelerate` | Curve of the part of a page turn that runs by itself: each turn of a navigation, and a swipe's turn after release. While a swipe is dragged, the drag sets the turn (see [Swipes](#swipes)) |
-| `dragCurve` | `Curve` | `Curves.linear` | Maps the progress of a swipe that turns through the drag box to how far the page is turned while the finger is down: a previous-month swipe, and a next-month swipe gripped at or past the bound edge. The default turns the page in step with the drag; `Curves.decelerate` turns it ahead. A next-month swipe gripped on the page takes no curve. Does not affect when a released swipe completes |
-| `pageTurnStyle` | `PageTurnStyle` | `PageTurnStyle()` | Style for the page curl effect |
+| `pageTurnStyle` | `PageTurnStyle` | `PageTurnStyle()` | Style for the page curl effect: the plain back's colour, the curl and the shadows. Checked by `page_turn_animation` |
 
 #### Gestures
 
 | Property | Type | Default | Description |
 |----------|------|---------|-------------|
-| `flickDistanceThreshold` | `double` | `0.05` | With `flickMaxDuration`, sets the flick speed: this fraction of the calendar's size along the swipe axis per `flickMaxDuration`. Finite and greater than 0 |
-| `flickMaxDuration` | `Duration` | `Duration(milliseconds: 500)` | With `flickDistanceThreshold`, sets the flick speed. Greater than zero |
-| `dragBoxFraction` | `double` | `0.7` | The fraction of the calendar's size along the swipe axis that a swipe turning through the drag box (see `dragCurve`) covers to turn the page all the way. Finite and greater than 0 |
-| `dragProgressThreshold` | `double` | `0.3` | How far a released swipe that is not a flick must have come to complete: this share of the way the finger takes to bring the paper it holds to the bound edge for a swipe that holds the page (from its grip, unless gripped nearer than a tenth of the page: see `nearEdgeMaxSpeedUp`), and this share of the drag box for one that turns through it. Greater than 0 and at most 1 |
-| `nearEdgeMaxSpeedUp` | `double` | `2` | How many times the finger's speed a swipe toward the next month, gripped nearer the bound edge than a tenth of the page, moves the nearest paper the page turn can hold at most. At least 1; `double.infinity` removes the limit |
-| `restrictedNextTurn` | `double` | `0.15` | How far a swipe toward the next month that cannot land turns the page before it turns back, as a share of the turn. 0 keeps the page flat. At least 0 and at most 1 |
-| `restrictedPreviousTurn` | `double` | `0.03` | How far a swipe toward the previous month that cannot land turns the page before it turns back, as a share of the turn. That turn shows the earlier page past the bound edge from its start. At least 0 and at most 1 |
+| `pageTurnDrag` | `PageTurnDrag` | `CalendarStyle.defaultPageTurnDrag`: `PageTurnDrag(maxLeanAngle: 30)` | How a swipe turns the page (see [Swipes](#swipes)). Documented and checked by `page_turn_animation` |
+| `restrictedNextTurn` | `double` | `0.15` | How far a swipe toward a next month outside the bounds turns the page before it turns back, as a share of the turn. 0: the swipe is not taken. At least 0 and less than 1 |
+| `restrictedPreviousTurn` | `double` | `0.03` | How far a swipe toward a previous month outside the bounds turns the page before it turns back, as a share of the turn. One month at a time, that turn brings the earlier page in from past the bound edge. 0: the swipe is not taken. At least 0 and less than 1 |
 
 ## Validation
 
@@ -555,12 +675,18 @@ Invalid values throw in all builds, with an error that names the value:
 | `minDate`, `maxDate` | `CalendarController()`, `setBounds` | `minDate` is not after `maxDate` today, and both resolve to dates `DateTime` supports | `ArgumentError` |
 | `maxAnimatedMonthJump` | `CalendarController()`, setter | Not negative | `RangeError` |
 | `goToYearMonth(year, month)` | Call | `month` from 1 to 12, and a month `DateTime` supports | `RangeError` |
+| `startOnCover` | `CalendarController()` | With `hasCover`, and no `initialMonth`: the error names `startOnCover` without `hasCover`, and `initialMonth` with one | `ArgumentError` |
+| `goToCover()` | Call | A controller with `hasCover` | `StateError` |
+| `cover` | `FlipCalendar` build | A controller with `hasCover` | `ArgumentError` |
 | `firstDayOfWeek` | `FlipCalendar` build, `MonthGrid.forMonth` | From `DateTime.monday` (1) to `DateTime.sunday` (7) | `RangeError` |
+| `preloadMonths` | `FlipCalendar` build | Not negative | `RangeError` |
+| `layout` | `FlipCalendar` build | Not the book layout with its own `cover` | `ArgumentError` |
 | The style fields with a rule (see [Style Properties](#style-properties)) | `FlipCalendar` build | As listed | `ArgumentError` (`RangeError` for numbers) |
+| `pageTurnStyle`, `pageTurnDrag` | `FlipCalendar` build, by `page_turn_animation` | As `page_turn_animation` lists them | `ArgumentError` naming the setting, such as `freeEdgeGrip` |
 
-The calendar checks its inputs every time it builds, so a value that becomes invalid is caught when it changes; a swipe in progress then turns back without moving.
+The calendar checks its inputs every time it builds, so a value that becomes invalid is caught when it changes; a swipe in progress then turns back without moving, and a navigation in progress ends on its month.
 
-If capturing a page for a page turn throws, the error is reported through `FlutterError.reportError` and the page turn does not happen: a navigation changes the month without it, and a swipe ends without moving.
+A page that cannot be pictured for a page turn, such as one that holds a platform view on iOS or the web, has the failure reported through `FlutterError.reportError`, and the turn runs undrawn.
 
 ## Building a Header
 
@@ -654,11 +780,16 @@ const FlipCalendar({
   DateTime? selectedDate,
   void Function(DateTime)? onDayTap,
   VoidCallback? onNavigationRestricted,
-  ImageProvider? Function(DateTime month)? pageBack,
+  ValueChanged<CalendarTurnStartDetails>? onTurnStart,
+  ValueChanged<CalendarTurnEndDetails>? onTurnEnd,
+  Widget? Function(BuildContext, DateTime month)? backBuilder,
+  CalendarCover? cover,
   CalendarStyle style = const CalendarStyle(),
   int firstDayOfWeek = DateTime.sunday,
   PageTurnEdge boundEdge = PageTurnEdge.top,
+  PageTurnLayout layout = const PageTurnLayout.single(),
   bool gesturesEnabled = true,
+  int preloadMonths = 1,
   Key? key,
 })
 ```
@@ -677,6 +808,8 @@ CalendarController({
   int maxAnimatedMonthJump = 6,
   MultiMonthAnimationMode multiMonthAnimationMode =
       MultiMonthAnimationMode.sequential,
+  bool hasCover = false,
+  bool startOnCover = false,
 })
 ```
 
@@ -700,6 +833,16 @@ CalendarController({
 | `goToMonth(DateTime)` | Navigate to a month |
 | `goToToday()` | Navigate to today's month |
 | `goToYearMonth(int, int)` | Navigate to a month of a year |
+| `hasCover` / `isOnCover` | Whether there is a cover before the months, and whether the controller is on it |
+| `goToCover()` | Turn back to the cover |
+
+### CalendarCover
+
+The two sides of a calendar's cover: `front`, shown while closed, and `back`, facing the first month once opened in the book layout. See [A Cover](#a-cover).
+
+### CalendarTurnStartDetails and CalendarTurnEndDetails
+
+What `onTurnStart` and `onTurnEnd` are told: the months a turn goes `from` and `to` and its `cause`, and the `month` shown once it ends and whether it `completed`; null is the cover. See [Knowing When a Page Turns](#knowing-when-a-page-turns).
 
 ### CalendarDayData
 
@@ -777,6 +920,8 @@ A clock you pass to the controller must outlive it: dispose the clock after the 
 
 - Use `CalendarStyle.pageTurnStyle` to lower `segments` (e.g., 50–80) on lower-end devices
 - A sequential navigation turns one page per month; for long moves, `directJump` turns one page instead. Beyond `maxAnimatedMonthJump`, `sequential` turns no page at all
+- `preloadMonths` keeps the months next to the one shown built; with costly day cells, `preloadMonths: 0` builds the month shown alone, at the cost of pictures that show only what a month has as it first paints
+- At rest, the calendar schedules no frames: it redraws when its inputs, its controller or its clock change
 
 ### Sizing
 
